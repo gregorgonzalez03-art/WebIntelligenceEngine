@@ -1,0 +1,13 @@
+node_modules/
+.npm-cache/
+dist/
+coverage/
+.env
+.env.*
+captures/
+data/
+profiles/
+*.har
+*.sqlite*
+playwright-report/
+test-results/

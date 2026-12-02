@@ -1,0 +1,174 @@
+# Web Intelligence Engine (WIE)
+
+WIE registra evidencia de navegación normal en un Chromium dedicado. La CLI captura tráfico HTTP y WebSocket de orígenes seleccionados, guarda evidencia sanitizada en SQLite, extrae esquemas JSON, compara sesiones y analiza JavaScript estáticamente con referencias a evidencia.
+
+## Instalación en Windows
+
+Requiere Node.js 24.15.0 o posterior dentro de la rama 24, npm y PowerShell. Los comandos usan las variantes `.cmd` para funcionar también cuando PowerShell deshabilita los scripts `.ps1`.
+
+```powershell
+node --version
+npm.cmd ci
+npx.cmd playwright install chromium
+npm.cmd run build
+```
+
+## Laboratorio local
+
+En una terminal de PowerShell, desde la raíz del repositorio, inicia el servidor. Imprime dos orígenes de loopback. El segundo sirve para verificar el filtrado por puerto.
+
+```powershell
+node dist/src/cli/main.js lab --port 4173
+```
+
+En otra terminal, captura el origen principal. Usa un nombre nuevo bajo `captures/` para cada demostración que quieras mantener por separado. Capturas consecutivas en la misma base crean sesiones distintas.
+
+```powershell
+$origen = 'http://127.0.0.1:4173'
+$db = 'captures/lab.sqlite'
+node dist/src/cli/main.js capture --url "$origen/" --origin "$origen" --db "$db" --headless --duration-ms 2500 --body-bytes 4096
+node dist/src/cli/main.js search --db "$db" --type http --url "$origen/api/catalog" --field '$.catalog.items[].sku' --query 'deterministic field beacon'
+node dist/src/cli/main.js search --db "$db" --type ws_frame
+node dist/src/cli/main.js report --db "$db" --out 'captures/lab-report.md'
+```
+
+El informe toma la última sesión por defecto. Usa `--session ID` para elegir otra y una ruta nueva al escribir con `--out`. Para leer el cuerpo sanitizado y las rutas de un resultado, usa su campo `id`.
+
+```powershell
+node dist/src/cli/main.js search --db "$db" --id 'ID_DE_EVIDENCIA' --body
+```
+
+Para abrir Chromium visible, omite `--headless` y `--duration-ms`. Cierra Chromium o pulsa **Ctrl+C** en la terminal para terminar la captura. Pulsa **Ctrl+C** en la terminal del laboratorio para cerrar sus servidores. Obtén todas las opciones con el siguiente comando.
+
+```powershell
+node dist/src/cli/main.js --help
+```
+
+## Laboratorio estructural y comparación
+
+El siguiente comando inicia el laboratorio de loopback, captura dos variantes en contextos nuevos, comprueba los cuerpos de JavaScript y JSON de más de 1 MiB y verifica un cambio controlado de configuración. Los resultados verificados se adjuntan a las sesiones con IDs de evidencia.
+
+```powershell
+$wieCli = 'dist/src/cli/main.js'
+$wieDb = 'captures/phase02.sqlite'
+$wieLab = node $wieCli lab-verify --db $wieDb | ConvertFrom-Json
+$wieBefore = $wieLab.before.id
+$wieAfter = $wieLab.after.id
+$wieOrigin = $wieLab.after.origins[0]
+node $wieCli sessions --db $wieDb
+node $wieCli endpoints --db $wieDb --session $wieAfter
+node $wieCli schema --db $wieDb --session $wieAfter --endpoint "GET $wieOrigin/api/nested"
+node $wieCli search --db $wieDb --session $wieAfter --field '$.catalog.pages[].items[].sku' --kind string --page --limit 5
+node $wieCli diff --db $wieDb --before $wieBefore --after $wieAfter
+$wieReport = 'captures/phase02-' + $wieAfter + '.md'
+node $wieCli report --db $wieDb --session $wieAfter --compare $wieBefore --out $wieReport
+```
+
+Para continuar una búsqueda paginada, conserva todos los filtros y pasa el `nextCursor` anterior a `--after`. El cursor ordena por secuencia de inserción descendente y excluye los registros que se añadan por delante entre páginas. El valor `null` indica la última página. Sin `--page` ni `--after`, la salida conserva el arreglo JSON del hito 1. `--shape` usa el ID completo de estructura devuelto por `schema`.
+
+El inventario agrupa por método, origen y ruta exacta. Se conservan las variantes de consulta en la evidencia y se comparan muestras JSON con el mismo estado HTTP y consulta sanitizada. Los cambios de valor trabajan con conjuntos acotados de huellas de escalares por ruta y citan los registros originales. Los informes muestran la diferencia sin copiar los valores. Un endpoint que deja de aparecer es una ausencia en la muestra observada. Los cambios con captura incompleta se indican como `coverage_uncertain`. Los documentos con redacciones quedan fuera de los grupos de cuerpos idénticos si el cuerpo contiene el marcador de redacción.
+
+El análisis limita cada documento a 1024 rutas y 100 000 nodos. La comparación conserva hasta 32 huellas escalares distintas por ruta y variante. Los resultados parciales se indican en el esquema o la comparación, según dónde se alcanzó el límite.
+
+## Inteligencia de JavaScript
+
+```powershell
+npm.cmd run wie -- js-analyze --db "$wieDb" --session "$wieAfter" --max-scripts 64
+npm.cmd run wie -- js-search --db "$wieDb" --session "$wieAfter" --kind endpoint_literal --query '/api/'
+npm.cmd run wie -- js-search --db "$wieDb" --session "$wieAfter" --id 'ID_DE_EVIDENCIA' --limit 50
+npm.cmd run wie -- report --db "$wieDb" --session "$wieAfter"
+```
+
+`js-analyze` retoma los registros pendientes y reutiliza el análisis de entradas sanitizadas idénticas. Repite el comando mientras `pending` sea mayor que cero. `js-search` filtra las etiquetas por texto, tipo de observación o ID de evidencia y muestra códigos de cobertura. El informe usa el análisis guardado. Si se omite `--session`, los tres comandos usan la última sesión.
+
+Las observaciones incluyen funciones, bindings, propiedades, imports, referencias literales a endpoints, configuración, condiciones y flujos locales visibles en la sintaxis. Las ubicaciones usan línea y columna desde 1 en el texto sanitizado. Las fuentes embebidas se identifican por el ID del mapa y un índice desde 0. Las coincidencias de ruta, nombre y endpoint citan evidencia de la misma sesión y se marcan como heurísticas. Para endpoints con una ruta absoluta desde la raíz se usa el origen del script o del mapa como candidato. Los tipos de configuración y flags se identifican por el nombre.
+
+Se consultan mapas externos capturados de versión 3 con `sourcesContent`. WIE registra mapas ausentes y formatos no soportados, incluidos mapas indexados y referencias inline. Las fuentes con sintaxis ajena a ECMAScript admitido por el parser pueden quedar sin análisis. WIE trabaja localmente con los cuerpos disponibles en SQLite.
+
+La redacción admite hasta 2 MiB, 250 000 nodos y 256 niveles por script. El análisis permite 1 MiB, 50 000 nodos y 256 observaciones por fuente. Cada ejecución procesa por defecto 64 evidencias y lee hasta 16 MiB. Se conservan hasta 32 fuentes embebidas por mapa y hasta tres testigos por observación. Los cruces por nombre usan una muestra de hasta 8192 campos.
+
+## Seguridad y privacidad pasivas
+
+```powershell
+npm.cmd run wie -- security-analyze --db 'captures/lab.sqlite' --session 'ID_DE_SESION' --max-evidence 64
+npm.cmd run wie -- security-findings --db 'captures/lab.sqlite' --session 'ID_DE_SESION' --limit 50
+npm.cmd run wie -- security-findings --db 'captures/lab.sqlite' --session 'ID_DE_SESION' --id 'ID_DE_EVIDENCIA' --rule 'privacy.sensitive.body'
+npm.cmd run wie -- report --db 'captures/lab.sqlite' --session 'ID_DE_SESION' --out 'captures/seguridad.md'
+```
+
+Repite `security-analyze` si `pending` es mayor que cero. El comando analiza la evidencia local y procesa los scripts y mapas pendientes dentro de sus límites. `security-findings` pagina con `--after` y el `nextCursor` devuelto. La consulta muestra el total y hasta 12 IDs por hallazgo. `--id` permite comprobar el vínculo con cualquier evidencia de la sesión. El informe muestra una selección por gravedad y los motivos de cobertura incompleta.
+
+`lab-verify` también navega por el fixture del hito 4 y devuelve su sesión en `security.session.id`. Los resultados verificados se refieren a la detección en esos fixtures. Las observaciones estáticas de permisos se refieren a lógica visible en el cliente.
+
+## Presupuestos de captura
+
+Configura las reglas en un archivo JSON y pásalo a `capture --budgets`. En este ejemplo el laboratorio debe estar activo en el puerto 4173. El archivo de ejemplo se puede crear en PowerShell desde la raíz del proyecto.
+
+```powershell
+New-Item -ItemType Directory -Force -Path captures | Out-Null
+@'
+{
+  "defaultBodyBytes": 65536,
+  "resources": { "Script": 3145728 },
+  "mimes": { "application/json": 3145728, "*+json": 3145728, "text/css": 0 },
+  "targets": 8,
+  "requests": 128,
+  "sockets": 32,
+  "frames": 100,
+  "reads": 8,
+  "readQueue": 64,
+  "readBytes": 33554432,
+  "protocolBytes": 67108864,
+  "records": 10000,
+  "storageBytes": 134217728,
+  "drainMs": 1500
+}
+'@ | Set-Content -LiteralPath captures/wie-budgets.json -Encoding utf8
+node $wieCli capture --url 'http://127.0.0.1:4173/phase02/a' --origin 'http://127.0.0.1:4173' --db $wieDb --budgets 'captures/wie-budgets.json' --headless --duration-ms 5000
+```
+
+La prioridad es MIME exacto, tipo de recurso CDP, sufijo MIME, prefijo MIME y límite base. El valor `0` desactiva cuerpos para una regla. Por defecto, la base es de 64 KiB y el límite de JavaScript y JSON es de 2 MiB. Se admite hasta 16 MiB por cuerpo si los presupuestos de lectura y del protocolo también lo permiten. `--body-bytes` conserva el uso del primer hito como límite general y mantiene las reglas explícitas del archivo.
+
+El archivo de captura admite un objeto opcional `scripts`. Los ajustes se guardan por sesión y se aplican desde la redacción hasta el análisis incremental.
+
+| Clave | Valor por defecto | Límite máximo |
+| --- | ---: | ---: |
+| `sanitizeBytes` | 2 MiB | 4 MiB |
+| `sanitizeNodes` | 250 000 | 500 000 |
+| `analyzeBytes` | 2 MiB | 4 MiB |
+| `analyzeNodes` | 50 000 | 250 000 |
+| `observations` | 256 | 1 024 |
+| `runBytes` | 16 MiB | 32 MiB |
+
+Los valores del JSON son enteros positivos y los tamaños se expresan en bytes. `runBytes` debe cubrir los límites por archivo. El límite de observaciones prioriza señales de seguridad y estructura y devuelve el número de candidatos descartados en el tramo recorrido. Los códigos de recorrido y de salida son independientes.
+
+`readBytes` limita las reservas de lecturas concurrentes según los bytes ya medidos. `readQueue` limita las lecturas en espera, que conservan solo metadatos. `protocolBytes` se reparte entre los targets configurados. Estos valores acotan el trabajo de WIE y el almacenamiento CDP, con sobrecarga propia de Chromium, Node y sus representaciones internas. `storageBytes` limita los bytes lógicos de evidencia sanitizada e índices de estructura por sesión. El tamaño físico de SQLite incluye páginas, FTS5, WAL e índices. Al agotar el espacio, WIE intenta conservar el registro como metadatos y contabiliza cualquier registro descartado.
+
+## Migración y recuperación
+
+```powershell
+node dist/src/cli/main.js migrate --db 'captures/lab.sqlite'
+node dist/src/cli/main.js sessions --db 'captures/lab.sqlite'
+node dist/src/cli/main.js recover --db 'captures/lab.sqlite' --session 'ID_DE_SESION'
+```
+
+El comando `migrate` actualiza bases v1, v2 y v3 a v4 en una transacción y conserva los IDs. La migración desde v2 vuelve a sanitizar los scripts y mapas. Los registros históricos conservan `response_policies: null` y los resultados JavaScript de v3 siguen disponibles con un aviso hasta que `js-analyze` o `security-analyze` los actualicen. Los comandos de escritura migran al abrir la base. Las copias anteriores y el historial de archivos requieren la misma protección que las capturas.
+
+`recover` cambia a `interrupted` una sesión `running` cuyo proceso terminó. Reconstruye los totales con los registros confirmados y conserva el último checkpoint de omisiones en lo posible. Una sesión v1 carece de PID y requiere `--legacy` cuando ya se confirmó que la captura terminó. `recover` devuelve un error si el proceso sigue activo o su estado es incierto.
+
+## Cobertura y privacidad
+
+El alcance se define por esquema, host y puerto. `ws` y `wss` se asocian con los orígenes `http` y `https` equivalentes. WIE observa Chromium sin interceptar ni reproducir solicitudes. Observa pestañas, popups, workers, service workers y marcos fuera de proceso cuando Chromium los publica y permite adjuntar CDP. Usa eventos de Playwright para complementar metadatos de navegaciones tempranas y del service worker. Los primeros eventos pueden ocurrir antes de adjuntar y la correlación de ese complemento es aproximada.
+
+WIE intenta leer cuerpos de caché y service workers cuando CDP informa bytes y conserva el cuerpo dentro de presupuesto. Cuerpos sin medición, streams sin finalizar, mensajes WebSocket fragmentados y actividad que el protocolo no emite pueden dejar solo metadatos o quedar fuera de cobertura. Las sesiones registran omisiones observables, saturación y razones. Los contadores por motivo describen eventos y pueden solaparse. Los eventos que Chromium nunca emitió producen incertidumbre de cobertura.
+
+La redacción actúa antes de insertar e indexar y contabiliza cambios por categoría. Los informes omiten cuerpos y valores de campos. Las cabeceras y los cuerpos de solicitud quedan fuera de la evidencia. De las cabeceras de respuesta se guarda una proyección de políticas con estados de ausencia, indisponibilidad e interpretación inválida. Revisa localmente los resultados antes de compartirlos. `captures/` está excluido de Git.
+
+## Verificación
+
+```powershell
+npm.cmd run typecheck
+npm.cmd test
+```
+
+La suite usa Chromium real y SQLite temporal. Incluye migraciones, recuperación, paginación estable, presupuestos, cuerpos grandes, targets, diferencias, políticas HTTP y redacción de secretos sintéticos. El trabajo posterior figura en [ROADMAP.md](ROADMAP.md).

@@ -1,0 +1,24 @@
+# Security and privacy
+Default passive capture only. Dedicated browser profile, no import of existing cookies. User logs in manually if needed. Allowlisted origins; avoid collecting third-party traffic by default. Strip cookies, authorization headers, sensitive query/body fields and redact token-like values before persistence and export. Do not persist raw authentication material. Redaction is best effort; provide local review before sharing. Never execute captured scripts outside their normal browser context. Treat HTML, JSON, JS and reports as untrusted; no instruction execution from evidence. Bind local services to loopback, validate inputs and prevent path traversal. Active testing restricted to local or explicitly authorized targets, separately configured. Keep captures out of Git. No automatic form submission or financial actions.
+
+## Hito 2
+
+La captura mantiene el filtrado por origen en los adaptadores y vuelve a comprobarlo en el almacenamiento. La redacción contextual reconoce descriptores de credenciales, valores con formatos conocidos y nombres codificados. Conserva métricas numéricas y códigos de moneda o país en contextos reconocidos. Los informes y la CLI de esquemas muestran rutas, tipos y testigos sin publicar huellas de valores ni cuerpos.
+
+Las huellas internas y las bases SQLite son datos locales de investigación. La migración vuelve a sanitizar y reindexar la evidencia accesible por WIE. Las copias anteriores y los bloques históricos del sistema de archivos requieren la misma protección que los archivos de captura. Los contadores de redacción incluyen categorías y cantidades.
+
+## Hito 3
+
+La redacción de scripts inspecciona asignaciones, propiedades, literales y usos reconocibles de cabeceras. Conserva metadatos numéricos conocidos como `sessionTimeout` y redacta aliases directos de credenciales con un criterio conservador por nombre. Elimina el texto de los comentarios con excepción de localizadores sanitizados de mapas. Si el parser falla o se agota un presupuesto de redacción, conserva los metadatos y un código de cobertura.
+
+Los mapas capturados se proyectan a fuentes embebidas sanitizadas y sus índices. Los informes y `js-search` muestran etiquetas estructurales y ubicaciones sin copiar cuerpos ni parámetros de URL. Las coincidencias con JSON y endpoints son hipótesis sobre evidencia cliente. Las credenciales construidas dinámicamente, codificadas en formatos desconocidos o guardadas en un contexto indistinguible del código normal pueden escapar a la redacción. Revisa las capturas localmente antes de compartirlas.
+
+## Hito 4
+
+La captura proyecta CSP de aplicación y de reporte, HSTS, protección MIME, enmarcado, política de referencia, directivas de caché y atributos de cookies. Omite nombres y valores de cookies, parámetros de reportes, nonces, hashes CSP y orígenes de sus listas. Las cabeceras de autenticación se descartan. Los atributos de cookies describen declaraciones observadas y su clasificación por nombre es heurística.
+
+En Chromium, la proyección de cookies puede necesitar el evento complementario de respuesta. Se usa en la primera solicitud de la cadena cuando el estado HTTP coincide y CDP indica que corresponde a la respuesta de red. Revalidaciones, eventos tardíos, redirecciones y vistas filtradas pueden dejar campos indisponibles. El alcance sigue limitado a los orígenes autorizados.
+
+Las reglas revisan contextos concretos de documento, recurso y transporte. La proyección CSP cubre políticas de cabecera para elementos script y enmarcado. El análisis HSTS se limita a respuestas HTTPS de red y desconoce el estado HSTS previo. Las señales de caché y redacción requieren revisión contextual. [CSP Level 3](https://www.w3.org/TR/CSP3/), [Fetch](https://fetch.spec.whatwg.org/#x-content-type-options-header), [RFC 6797](https://www.rfc-editor.org/rfc/rfc6797.html), [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html).
+
+Los resultados de laboratorio verifican la detección con datos sintéticos. El análisis AST observa posibles decisiones de interfaz y llamadas de almacenamiento sin ejecutar el código.
