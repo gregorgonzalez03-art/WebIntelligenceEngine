@@ -46,7 +46,7 @@ async function start(): Promise<void> {
   server.onclose = close;
   server.onerror = () => { process.stderr.write('wie-mcp: PROTOCOL_ERROR\n'); };
   try {
-    registerTools(server, new Investigation(store, config.sessions, config.approved, db.verify));
+    registerTools(server, new Investigation(store, config.sessions, config.approved, db.verify), config.limits);
     const stop = () => { void server.close().finally(close); };
     process.stdin.once('end', stop);
     process.stdout.once('error', stop);

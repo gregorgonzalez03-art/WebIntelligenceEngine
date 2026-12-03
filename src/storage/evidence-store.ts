@@ -432,8 +432,9 @@ export class EvidenceStore {
     })();
   }
 
-  sessions(): Session[] {
-    return this.#db.prepare('SELECT * FROM sessions ORDER BY rowid DESC LIMIT 250').all().map(decodeSession);
+  sessions(limit = 250, offset = 0, query = ''): Session[] {
+    return this.#db.prepare("SELECT * FROM sessions WHERE instr(lower(id || ' ' || status || ' ' || origins),lower(?))>0" +
+      ' ORDER BY rowid DESC LIMIT ? OFFSET ?').all(query, limit, offset).map(decodeSession);
   }
 
   recordLabResults(proofs: { sessionId: string; code: string; evidenceId: string }[]): void {

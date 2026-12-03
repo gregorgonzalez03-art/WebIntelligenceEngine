@@ -125,7 +125,7 @@ Para usar una captura existente, asigna a `$wieDb` la ruta absoluta a tu base v4
 & $wieNode $wieMcp --db $wieDb @wieSessions
 ```
 
-Para registrar la integración, ejecuta `codex mcp add` de forma explícita. El registro persiste en la configuración de Codex. `list` y `get` muestran el registro. Abre Codex y escribe `/mcp` para comprobar que `wie_lab` expone los nueve nombres `wie_*`. Para verificar descubrimiento y consultas sin consumir cuota de Codex, ejecuta la prueba stdio del repositorio.
+Para registrar la integración, ejecuta `codex mcp add` de forma explícita. El registro persiste en la configuración de Codex. `list` y `get` muestran el registro. Abre Codex y escribe `/mcp` para comprobar que `wie_lab` expone los diez nombres `wie_*`. Para verificar descubrimiento y consultas sin consumir cuota de Codex, ejecuta la prueba stdio del repositorio.
 
 ```powershell
 codex mcp add wie_lab -- $wieNode $wieMcp --db $wieDb @wieSessions
@@ -150,6 +150,30 @@ Para omitir el servidor en una ejecución o eliminar su registro persistente, us
 codex -c 'mcp_servers.wie_lab.enabled=false'
 codex mcp remove wie_lab
 ```
+
+## WIE Desktop · hito 6A
+
+Desde PowerShell en Windows, con Node.js 24.15 o posterior de la rama 24:
+
+```powershell
+npm.cmd ci
+npx.cmd playwright install chromium
+npx.cmd install-electron
+npm.cmd run desktop:build
+npm.cmd run desktop
+```
+
+Electron 45.6.0 usa su binario oficial. `install-electron` lo descarga por adelantado para que el arranque pueda hacerse sin conexión. El escritorio usa SQLite v4 en el proceso Node instalado y conserva los comandos de CLI.
+
+1. En **Captura**, introduce una URL inicial, autoriza sus orígenes y ajusta los presupuestos. Navega en el Chromium que abre WIE. **Finalizar captura** drena y prepara la sesión. **Cancelar trabajo** cierra el navegador, conserva lo registrado y marca la captura como interrumpida.
+2. En **Sesiones**, abre cualquier sesión guardada o recupérala si su antiguo proceso ya terminó. **Configuración** muestra el archivo activo y permite abrir otra base local WIE v4. La base inicial y los archivos de revisión se guardan en el directorio de datos de WIE Desktop de Windows, fuera del repositorio.
+3. Revisa **Red**, **Estructura JSON**, **JavaScript**, **Seguridad y privacidad** y **Comparación**. Los IDs abren el panel de evidencia sanitizada local. **Informes** permite generar y copiar Markdown local.
+4. Agrega hasta ocho sesiones a **Investigación IA** y elige la primera como base. Generar el brief avanza los análisis pendientes de las sesiones finalizadas. Cada lote conserva sus resultados y muestra el procesamiento pendiente y los límites de cobertura.
+5. Desde un panel de evidencia autorizado, marca rutas estructurales elegibles o escalares permitidos. Revisa las divulgaciones exactas junto al brief y al objetivo en **Investigación IA**. La autorización crea un archivo de revisión acotado a esos testigos. Copia la invocación y pégala en PowerShell cuando quieras usar Codex CLI con tu cuenta. Se requiere que `Get-Command codex.exe` encuentre el ejecutable. La configuración MCP es temporal para esa invocación y los permisos del anfitrión son independientes. El procesamiento local se puede usar sin Codex ni una API de pago.
+
+`wie_brief` es el punto de partida MCP. Recibe `sessionIds` ordenadas, `maxItems` de 1 a 24 y `maxBytes` de 2304 a 3300. Compara cada sesión con la primera, prioriza hallazgos pasivos y cambios estructurales y agrupa señales AST por fuente y testigo. Reporta lagunas, secciones recortadas y presupuesto restante. Los otros nueve tools conservan sus argumentos. Opcionalmente configura `--query-units` (16 a 192) y `--result-bytes` (8192 a 262144) al arrancar el servidor. Conserva la base cerrada y sin escritores mientras Codex la consulta. Si cambia, genera un brief actualizado.
+
+El límite de preparación es de 64 evidencias por lote, hasta 128 lotes por defecto y 45 segundos comprobados entre lotes. Un lote individual puede exceder ese tiempo. Una preparación finalizada puede conservar cobertura parcial debido a omisiones de captura, análisis incompletos o metadatos indisponibles.
 
 ### Consultas y revisión local
 

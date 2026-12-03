@@ -15,5 +15,5 @@
     "sourceMap": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "lab/**/*.ts", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.cts", "lab/**/*.ts", "tests/**/*.ts"]
 }

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WIE Desktop</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./renderer.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">W</span><div><strong>WIE Desktop</strong><small>Web Intelligence Engine</small></div></div>
+    <nav id="navigation" aria-label="Áreas de investigación"></nav>
+    <div class="local"><span aria-hidden="true"></span> Motor local <small id="runtime"></small></div>
+  </aside>
+  <main>
+    <header class="top"><div><div id="breadcrumb">Investigación</div><h1 id="title">Resumen</h1></div><div id="context"></div></header>
+    <section id="job" aria-label="Trabajo en curso" aria-live="polite" hidden></section>
+    <div id="notice" role="status" hidden></div>
+    <div id="workspace"></div>
+  </main>
+  <aside id="detail" aria-label="Detalle de evidencia" hidden></aside>
+</body>
+</html>

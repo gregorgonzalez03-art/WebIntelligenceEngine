@@ -41,3 +41,24 @@ Resultados en Windows con Node 24.15.0 y el Chromium ya instalado por Playwright
 | `npm.cmd test` fuera del sandbox de comandos | 29 de 29, incluidas las 3 pruebas de Chromium |
 
 El primer intento de regresión agotó el tiempo de las tres pruebas de Chromium dentro del sandbox. La repetición con el navegador instalado, fuera de ese sandbox, completó la suite.
+
+## Aceptación del hito 6A
+
+`npm.cmd run desktop:build` compila TypeScript y copia los recursos de la ventana. `node --test dist/tests/phase06.test.js` comprueba el proceso Node real, los contratos IPC, aislamiento por sesión, redacción, análisis reanudable, alcance de la revisión, evidencia rastreable y presupuestos separados de consulta y salida en un servidor MCP stdio real.
+
+`npm.cmd run desktop:smoke -- --verify-codex` abre Electron y Chromium en Windows. Captura dos variantes de laboratorio, cierra y analiza ambas, cancela una tercera y verifica que el diario quede sin escrituras pendientes. Revisa la evidencia en el renderer, comprueba que el documento capturado aparezca como texto, genera un informe y autoriza una divulgación. La opción de Codex ejecuta `mcp get wie_desktop` mediante el auxiliar y PowerShell, con un directorio temporal de configuración. La prueba stdio verifica las herramientas y consultas por separado.
+
+Mediciones del smoke en Windows con Electron 45.6.0 y Node.js 24.15.0 el 3 de diciembre de 2026. Los tiempos de análisis excluyen la navegación y captura.
+
+| Prueba | Resultado |
+| --- | --- |
+| Primera preparación | 22 evidencias, 1 lote, 60 ms |
+| Segunda preparación | 22 evidencias, 1 lote, 42 ms |
+| Brief de dos sesiones | 3049 bytes JSON, 76 ms |
+| Configuración temporal de Codex CLI 0.173.0 | Correcta |
+| Pruebas enfocadas de escritorio y MCP | 2 de 2 |
+| `npm.cmd run typecheck` | Correcto |
+| `npm.cmd test` fuera del sandbox de comandos | 31 de 31, incluidas las 3 integraciones de Chromium |
+| Ayuda de la CLI existente | Correcta |
+
+El smoke usa tráfico loopback y la verificación de Codex se limita a la configuración local. La medición del brief usa bytes serializados. La auditoría de npm detectó el aviso GHSA-37g9-w4hg-h9qr en la dependencia preexistente `ws@8.22.1` del servidor del laboratorio.

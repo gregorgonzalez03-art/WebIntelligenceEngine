@@ -9,6 +9,9 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "desktop:build": "tsc && node src/desktop/assets.mjs",
+    "desktop": "node dist/src/desktop/launch.js",
+    "desktop:smoke": "node dist/lab/desktop-launch.js",
     "test": "npm run build && node --test dist/tests/*.test.js",
     "wie": "node dist/src/cli/main.js"
   },
@@ -23,6 +26,7 @@
   "devDependencies": {
     "@types/node": "24.10.1",
     "@types/ws": "8.18.1",
+    "electron": "45.6.0",
     "typescript": "5.9.3"
   }
 }

@@ -1,6 +1,14 @@
-# Web Intelligence Engine — checkpoint after milestone 5
+# Web Intelligence Engine · estado del hito 6A
 
-Date: 2026-12-02. Windows-first local TypeScript project. This file records the reviewed stopping point; it does not authorize implementation of the next milestone by itself.
+Fecha de actualización: 2026-12-03. Proyecto TypeScript local para Windows. El hito 6A parte del tag verificado `wie-phase5` en `7a00c90`.
+
+## Hito 6A
+
+- WIE Desktop funciona con Electron 45.6.0 y el motor Node.js 24.15.0 en otro proceso. Usa la captura Playwright y la base SQLite v4 de WIE. El escritorio ofrece sesiones, captura manual, análisis incremental, exploración de evidencias, comparación, informes y preparación para IA.
+- El MCP mantiene las nueve herramientas anteriores y añade `wie_brief`. La revisión local liga las divulgaciones a la evidencia y a las sesiones autorizadas. La invocación copiable usa configuración temporal de Codex CLI.
+- El smoke de Windows completó dos capturas de 22 evidencias y canceló una tercera. Los análisis de preparación tomaron 60 ms y 42 ms, un lote cada uno. El brief de dos sesiones ocupó 3049 bytes JSON y se generó en 76 ms. Se verificó la configuración temporal con Codex CLI 0.173.0 sin ejecutar una investigación externa.
+- Typecheck correcto y regresión final de 31 de 31, incluidas las tres integraciones de Chromium. El registro detallado y el aviso de npm sobre `ws` del laboratorio están en TESTING.md.
+- Límites vigentes. Las métricas corresponden a un smoke de laboratorio. Una captura grande puede necesitar reanudar la preparación o reducir el alcance de una consulta. El detector pasivo conserva incertidumbre por muestreo, redacción y cobertura. La ejecución externa requiere que PowerShell encuentre `codex.exe`. La invocación manual deja los permisos del anfitrión bajo su configuración de Codex.
 
 ## Status
 
@@ -20,9 +28,9 @@ Date: 2026-12-02. Windows-first local TypeScript project. This file records the 
 - Current findings are passive indicators or observations; lab verification verifies detection, not a third-party vulnerability. Active testing only in explicitly authorized lab environments.
 - MCP requires a closed and checkpointed local capture database. Pending analyses require an explicit local CLI run and a fresh MCP connection. Search uses structural and metadata indexes. Opaque references live for the current connection. Projection and query limits can require narrower follow-ups. The host agent's other permissions remain governed by its own configuration.
 
-## Next milestone
+## Trabajo pendiente para 6B
 
-Milestone 6 covers desktop UI, Windows packaging and performance tests. It remains pending explicit authorization.
+Empaquetado de Windows y evaluación de rendimiento con capturas más grandes. Si se integra la ejecución de Codex en la ventana, quedan por diseñar la detección de la instalación, el manejo de permisos y el ciclo de vida del proceso y sus resultados. El traspaso actual es manual y su configuración temporal ya se comprobó localmente.
 
 ## Resume workflow
 

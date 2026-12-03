@@ -21,7 +21,7 @@ const identity = 'MCP_PRIVATE_PERSON_391';
 const numeric = 884738129;
 const privateHost = 'mcp-private-origin-816.invalid';
 const toolNames = ['wie_overview', 'wie_search', 'wie_endpoints', 'wie_schema', 'wie_javascript', 'wie_security',
-  'wie_compare', 'wie_evidence', 'wie_coverage'];
+  'wie_compare', 'wie_evidence', 'wie_coverage', 'wie_brief'];
 const forbidden = [...Object.values(securityFixtureSecrets), injection, identity, String(numeric), privateHost,
   'lab_phase2_secret_62', 'lab_phase2_secret_63', '739391', '897633'];
 
@@ -149,7 +149,7 @@ async function call(client: Client, name: string, args: Record<string, unknown>,
   return result.structuredContent as unknown as Response;
 }
 
-test('MCP initializes, discovers all nine tools, traces evidence and shuts down without changing the database', async t => {
+test('MCP initializes, discovers all ten tools, traces evidence and shuts down without changing the database', async t => {
   const beforeBytes = readFileSync(db);
   const files = readdirSync(directory);
   const { client, close } = await connect(t, [first, second]);

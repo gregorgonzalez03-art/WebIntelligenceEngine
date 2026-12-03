@@ -7,10 +7,9 @@ import { evidenceTypes, WieError } from '../model.js';
 import { identifier } from './config.js';
 import { coverageSections, type Investigation, type Position, type View } from './investigation.js';
 import { ruleIds, states } from './projection.js';
+import { briefShape, connectionLimits } from './brief.js';
 
 const maxResultBytes = 8192;
-const maxConnectionResultBytes = 256 * 1024;
-const maxQueryUnits = 192;
 const maxOffset = 2000;
 const maxComparisonOffset = 400;
 const ref = z.string().regex(/^[0-9a-f]{32}$/);
@@ -20,7 +19,7 @@ const structure = { endpointEvidenceId: identifier.optional().describe('Evidence
   fieldRef: ref.optional().describe('Opaque field reference returned by this server.') };
 const page = { limit: z.number().int().min(1).max(25).default(10), cursor: identifier.optional() };
 const toolsErrorCodes = new Set(['SESSION_DENIED', 'SESSION_NOT_FOUND', 'EVIDENCE_NOT_FOUND', 'ENDPOINT_UNAVAILABLE',
-  'FIELD_UNAVAILABLE', 'INVALID_CURSOR', 'INVALID_ARGUMENTS', 'WORKLOAD_LIMIT', 'DB_CHANGED']);
+  'FIELD_UNAVAILABLE', 'INVALID_CURSOR', 'INVALID_ARGUMENTS', 'WORKLOAD_LIMIT', 'OUTPUT_LIMIT', 'DB_CHANGED']);
 
 function result(data: Record<string, unknown>, isError = false): CallToolResult {
   return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }], ...(isError ? { isError } : {}) };
@@ -38,7 +37,7 @@ interface Registration {
 
 interface Pagination { cursor?: string | undefined; limit?: number | undefined }
 
-export function registerTools(server: Server, investigation: Investigation): void {
+export function registerTools(server: Server, investigation: Investigation, limits = connectionLimits): void {
   const registrations = new Map<string, Registration>();
   const cursors = new Map<string, { scope: string; position: Position }>();
   let units = 0;
@@ -75,12 +74,18 @@ export function registerTools(server: Server, investigation: Investigation): voi
         const offsetLimit = name === 'wie_compare' ? maxComparisonOffset : maxOffset;
         const offsetLimited = !['wie_search', 'wie_security'].includes(name) && typeof position === 'number' && position >= offsetLimit;
         token = position === undefined || offsetLimited ? null : randomUUID();
-        output = result({ summary: view.summary ?? {}, items: rows, nextCursor: token,
+        const budget = { queryUnitsRemaining: Math.max(0, limits.queryUnits - units), resultBytesRemaining: limits.resultBytes };
+        const data = { summary: view.summary ?? {}, items: rows, nextCursor: token,
           truncation: { page: Boolean(view.hasMore), output: outputLimited, workload: offsetLimited,
-            details: Boolean(view.detailsLimited) } });
+            details: Boolean(view.detailsLimited) }, ...(name === 'wie_brief' ? { connectionBudget: budget } : {}) };
+        output = result(data);
+        if (name === 'wie_brief') {
+          budget.resultBytesRemaining = Math.max(0, limits.resultBytes - returnedBytes - Buffer.byteLength(JSON.stringify(output)));
+          output = result(data);
+        }
         const bytes = Buffer.byteLength(JSON.stringify(output));
         if (bytes <= maxResultBytes) {
-          if (returnedBytes + bytes > maxConnectionResultBytes) return failure('QUERY_BUDGET', 'Connection result budget exhausted.');
+          if (returnedBytes + bytes > limits.resultBytes) return failure('QUERY_BUDGET', 'Connection result budget exhausted.');
           returnedBytes += bytes;
           break;
         }
@@ -118,14 +123,20 @@ export function registerTools(server: Server, investigation: Investigation): voi
   register('wie_coverage', 'Review capture omissions, targets, incomplete analysis or laboratory proof coverage.', 4,
     { ...session, ...page, section: z.enum(coverageSections).default('capture') },
     (input, offset) => investigation.coverage(input.sessionId, input.section, input.limit, Number(offset ?? 0)));
+  register('wie_brief', 'Start here. Read a compact evidence-linked investigation brief. The first session is the comparison baseline. ' +
+    'Counts per session: schema [complete, partial], js [total, pending, incomplete], security [total, pending, incomplete coverage]. ' +
+    'Groups use one-based session indexes. Use targeted follow-ups only when needed.', 12, briefShape, input => {
+    const summary = investigation.brief(input);
+    return { summary, detailsLimited: summary.missing.length > 0 || summary.budget.limitedSections.length > 0 };
+  });
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...registrations.values()].map(entry => entry.tool) }));
   server.setRequestHandler(CallToolRequestSchema, request => {
-    if (++units > maxQueryUnits) return failure('QUERY_BUDGET', 'Connection query budget exhausted.');
+    if (++units > limits.queryUnits) return failure('QUERY_BUDGET', 'Connection query budget exhausted.');
     const tool = registrations.get(request.params.name);
     if (!tool) return failure('UNKNOWN_TOOL', 'Use a tool from discovery.');
-    if (units + tool.cost - 1 > maxQueryUnits) {
-      units = maxQueryUnits;
+    if (units + tool.cost - 1 > limits.queryUnits) {
+      units = limits.queryUnits;
       return failure('QUERY_BUDGET', 'Connection query budget exhausted.');
     }
     units += tool.cost - 1;

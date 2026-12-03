@@ -20,6 +20,7 @@ interface ObservationFilters {
   offset?: number;
   issueOffset?: number;
   issuesOnly?: boolean;
+  focused?: boolean;
 }
 
 function checkedLimit(limit: number): number {
@@ -56,6 +57,14 @@ export class JavaScriptStore {
     const total = Number(counts?.total ?? 0);
     const processed = Number(counts?.processed ?? 0);
     return { total, processed, pending: total - processed };
+  }
+
+  incomplete(sessionId: string): number {
+    return Number(this.db.prepare([
+      'SELECT count(DISTINCT e.id) AS total FROM evidence e CROSS JOIN js_sources s ON s.evidence_id=e.id',
+      'LEFT JOIN js_inputs i ON i.hash=s.input_hash WHERE e.session_id=? AND s.revision=?',
+      "AND (EXISTS (SELECT 1 FROM json_each(s.issues) WHERE value<>'JS_INPUT_ALTERED') OR i.issues<>'[]')",
+    ].join(' ')).get(sessionId, javascriptRevision)?.total ?? 0);
   }
 
   analyze(sessionId: string, maxEvidence = 64) {
@@ -137,12 +146,17 @@ export class JavaScriptStore {
     const limit = checkedLimit(filters.limit ?? 50);
     const where = 'WHERE e.session_id=? AND e.js_kind IS NOT NULL' + (filters.id === undefined ? '' : ' AND e.id=?');
     const args = filters.id === undefined ? [sessionId] : [sessionId, filters.id];
+    const kind = "json_extract(o.value,'$.kind')";
+    const focus = "CASE " + kind + " WHEN 'client_security' THEN 0 WHEN 'feature_flag' THEN 1 WHEN 'config_object' THEN 2" +
+      " WHEN 'endpoint_literal' THEN 3 WHEN 'condition' THEN 4 WHEN 'data_flow' THEN 5 WHEN 'comparison' THEN 6 ELSE 7 END";
     const rows = filters.issuesOnly ? [] : this.db.prepare([
       'SELECT e.id,e.url,s.source_index,s.revision,s.issues AS source_issues,i.issues AS input_issues,o.value AS observation',
       'FROM evidence e JOIN js_sources s ON s.evidence_id=e.id JOIN js_inputs i ON i.hash=s.input_hash',
       'JOIN json_each(i.observations) o', where,
       "AND (? IS NULL OR instr(lower(json_extract(o.value,'$.label')),lower(?))>0)",
-      "AND (? IS NULL OR json_extract(o.value,'$.kind')=?) ORDER BY e.seq,s.source_index,o.key LIMIT ? OFFSET ?",
+      "AND (? IS NULL OR " + kind + "=?)",
+      filters.focused ? "AND " + focus + " < 7 ORDER BY " + focus + ",e.seq,s.source_index,o.key" :
+        'ORDER BY e.seq,s.source_index,o.key', 'LIMIT ? OFFSET ?',
     ].join(' ')).all(...args, filters.query ?? null, filters.query ?? null, filters.kind ?? null, filters.kind ?? null,
       limit + 1, filters.offset ?? 0);
     const more = rows.length > limit;

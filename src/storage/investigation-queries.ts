@@ -8,6 +8,7 @@ export interface FieldScope {
   evidenceId?: string;
   endpoint?: string;
   path?: string;
+  contains?: string;
 }
 
 function fieldQuery(scope: FieldScope) {
@@ -18,6 +19,10 @@ function fieldQuery(scope: FieldScope) {
       clauses.push(column + '=?');
       args.push(value);
     }
+  }
+  if (scope.contains !== undefined) {
+    clauses.push('instr(lower(f.path), lower(?))>0');
+    args.push(scope.contains);
   }
   // Select the scope before joining field rows, even when other sessions have the same paths.
   const index = scope.evidenceId ? '' : scope.endpoint ? ' INDEXED BY evidence_endpoint' : ' INDEXED BY evidence_session';
@@ -77,7 +82,7 @@ export class InvestigationQueries {
   }
 
   schemaCoverage(sessionId: string) {
-    const row = this.db.prepare('SELECT sum(shape IS NOT NULL) AS complete,sum(fields_limited) AS partial ' +
+    const row = this.db.prepare('SELECT sum(shape IS NOT NULL AND fields_limited=0) AS complete,sum(fields_limited) AS partial ' +
       'FROM evidence WHERE session_id=?').get(sessionId);
     return { complete: Number(row?.complete ?? 0), partial: Number(row?.partial ?? 0) };
   }
@@ -95,5 +100,11 @@ export class InvestigationQueries {
       'SELECT 1 FROM evidence e JOIN evidence_fields f ON f.evidence_id=e.id',
       'WHERE e.session_id=? AND e.id=? AND f.path=? AND f.kinds=? AND f.digests=? AND f.values_limited=0',
     ].join(' ')).get(sessionId, evidenceId, path, JSON.stringify([typeof value]), JSON.stringify([digest(JSON.stringify(value))])));
+  }
+
+  bodyPreview(sessionId: string, id: string, bytes: number): string | null {
+    const row = this.db.prepare('SELECT substr(CAST(body AS BLOB),1,?) AS data FROM evidence WHERE session_id=? AND id=?')
+      .get(bytes, sessionId, id);
+    return row?.data instanceof Uint8Array ? Buffer.from(row.data).toString('utf8') : null;
   }
 }

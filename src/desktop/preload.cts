@@ -1,0 +1,17 @@
+import type { DesktopAPI } from './client.js';
+import type { DesktopMethod } from './contracts.js';
+const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
+
+function operation<M extends DesktopMethod>(method: M): DesktopAPI[M] {
+  return ((input: unknown) => ipcRenderer.invoke('wie:' + method, input)) as DesktopAPI[M];
+}
+
+const api: DesktopAPI = {
+  settings: operation('settings'), sessions: operation('sessions'), overview: operation('overview'),
+  capture: operation('capture'), stop: operation('stop'), job: operation('job'), prepare: operation('prepare'),
+  recover: operation('recover'), network: operation('network'), schema: operation('schema'),
+  javascript: operation('javascript'), security: operation('security'), evidence: operation('evidence'),
+  comparison: operation('comparison'), report: operation('report'), research: operation('research'),
+  handoff: operation('handoff'), database: operation('database'), copy: operation('copy'),
+};
+contextBridge.exposeInMainWorld('wie', Object.freeze(api));

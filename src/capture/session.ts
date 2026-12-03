@@ -15,9 +15,11 @@ export interface CaptureOptions {
   budgets?: unknown;
   durationMs?: number;
   signal?: AbortSignal;
+  stopSignal?: AbortSignal;
+  onProgress?: (session: Session, ready: boolean) => void;
 }
 
-type StopReason = 'abort' | 'failure' | 'duration' | 'browser' | 'browser_disconnected';
+type StopReason = 'abort' | 'failure' | 'duration' | 'browser' | 'browser_disconnected' | 'manual';
 
 export async function captureSession(store: EvidenceStore, options: CaptureOptions): Promise<Session> {
   const origins = allowedOrigins(options.origins, options.url);
@@ -37,7 +39,10 @@ export async function captureSession(store: EvidenceStore, options: CaptureOptio
     stop.resolve(reason);
   }
   const abort = () => end('abort');
+  const finish = () => end('manual');
   options.signal?.addEventListener('abort', abort, { once: true });
+  options.stopSignal?.addEventListener('abort', finish, { once: true });
+  if (options.stopSignal?.aborted) finish();
   const storageFailure = (cause: unknown) => {
     storageError ??= new WieError('DB_WRITE', 'No se pudo guardar la evidencia de captura.', { cause });
     end('failure');
@@ -52,6 +57,7 @@ export async function captureSession(store: EvidenceStore, options: CaptureOptio
   let status: Exclude<SessionStatus, 'running'> = 'failed';
 
   try {
+    options.onProgress?.(store.session(sessionId), false);
     browser = await chromium.launch({
       channel: 'chromium',
       headless: options.headless ?? false,
@@ -79,8 +85,12 @@ export async function captureSession(store: EvidenceStore, options: CaptureOptio
       throw new WieError('CAPTURE_ATTACH', 'No se pudo observar la pestaña inicial de Chromium.', { cause });
     }
     if (!stopReason) {
+      options.onProgress?.(store.session(sessionId), true);
       checkpoint = setInterval(() => {
-        try { store.checkpoint(sessionId, writer.stats); } catch (cause) { storageFailure(cause); }
+        try {
+          store.checkpoint(sessionId, writer.stats);
+          options.onProgress?.(store.session(sessionId), true);
+        } catch (cause) { storageFailure(cause); }
       }, 2000);
       if (options.durationMs !== undefined) timer = setTimeout(() => end('duration'), options.durationMs);
       void initial.goto(options.url, { waitUntil: 'domcontentloaded' }).catch(() => {
@@ -97,6 +107,7 @@ export async function captureSession(store: EvidenceStore, options: CaptureOptio
     clearTimeout(timer);
     clearInterval(checkpoint);
     options.signal?.removeEventListener('abort', abort);
+    options.stopSignal?.removeEventListener('abort', finish);
     try {
       try {
         await stopTargets?.();

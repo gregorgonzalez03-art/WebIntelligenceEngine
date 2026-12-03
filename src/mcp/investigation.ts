@@ -5,7 +5,9 @@ import { securityRules, type SecurityRuleId } from '../analysis/security.js';
 import { evidenceTypes, WieError, type EvidenceType } from '../model.js';
 import type { EvidenceStore, Session } from '../storage/evidence-store.js';
 import type { FieldScope, InvestigationQueries } from '../storage/investigation-queries.js';
-import type { ApprovedScalar } from './config.js';
+import type { ApprovedReview, ApprovedScalar } from './config.js';
+import { packBrief, type BriefInput, type Section } from './brief.js';
+import { resolveDisclosures, type Disclosure } from './review.js';
 import { choice, delivery, issue, issueCounts, labProof, position, Projection, ruleIds, safeId, states, status, target } from './projection.js';
 
 export type Position = number | string;
@@ -36,13 +38,15 @@ export class Investigation {
   readonly #read: InvestigationQueries;
   readonly #projection: Projection;
   readonly #approved = new Map<string, ApprovedScalar[]>();
+  readonly #disclosures: Disclosure[];
+  #cachedBrief?: { key: string; data: ReturnType<typeof packBrief> };
 
   constructor(private readonly store: EvidenceStore, private readonly permitted: ReadonlySet<string>,
-      approved: { names: string[]; scalars: ApprovedScalar[] }, private readonly verifyDatabase: () => void) {
+      approved: ApprovedReview, private readonly verifyDatabase: () => void) {
     this.#read = store.investigation();
     this.#projection = new Projection(approved.names);
     this.#read.configureReadOnly();
-    this.snapshot(() => {
+    this.#disclosures = this.snapshot(() => {
       for (const id of permitted) store.session(id);
       for (const item of approved.scalars) {
         if (!permitted.has(item.sessionId) || !this.#read.matchesApprovedScalar(item.sessionId, item.evidenceId, item.path, item.value)) {
@@ -53,6 +57,11 @@ export class Investigation {
         values.push(item);
         this.#approved.set(item.evidenceId, values);
       }
+      const scoped = resolveDisclosures(store, permitted, approved.disclosures ?? []);
+      if (scoped.some((item, index) => item.value !== approved.disclosures?.[index]?.value)) {
+        throw new WieError('INVALID_REVIEW', 'The approved value does not match the captured evidence.');
+      }
+      return scoped;
     });
   }
 
@@ -236,7 +245,7 @@ export class Investigation {
       detailsLimited: rows.some(row => row.witnessesTruncated) };
   }
 
-  compare(before: string, after: string, limit: number, offset: number): View {
+  compare(before: string, after: string, limit: number, offset: number, focused = false) {
     this.#session(before);
     this.#session(after);
     if (before === after) throw new WieError('INVALID_ARGUMENTS', 'Compare two distinct permitted sessions.');
@@ -246,14 +255,20 @@ export class Investigation {
     if (fields > compareFields || this.#read.fieldRows({ sessionId: after }, compareFields - fields + 1) > compareFields - fields) {
       throw new WieError('WORKLOAD_LIMIT', 'Comparison exceeds its combined structural field budget.');
     }
-    const approvals = (sessionId: string) => [...this.#approved.keys()].flatMap(id => this.#validScalars(sessionId, id));
+    const approvals = (sessionId: string) => [
+      ...[...this.#approved.keys()].flatMap(id => this.#validScalars(sessionId, id)),
+      ...this.#disclosures.flatMap(item => item.sessionId === sessionId && item.kind === 'scalar' && item.value !== undefined ?
+        [{ path: item.path, evidenceId: item.evidenceId, value: item.value }] : []),
+    ];
     const former = approvals(before);
     const latter = approvals(after);
-    const result = compareSessions(this.store, before, after, offset + limit + 1, (path, oldIds, newIds) => {
+    const result = compareSessions(this.store, before, after, focused ? compareFields * 4 : offset + limit + 1, (path, oldIds, newIds) => {
       const old = former.find(item => item.path === path && oldIds.includes(item.evidenceId));
       return old !== undefined && latter.some(item => item.path === path && newIds.includes(item.evidenceId) && item.value !== old.value);
     });
-    const combined = [...result.coverage, ...result.entries];
+    const combined = focused ? result.entries.sort((a, b) => Number(Boolean(b.configuration)) - Number(Boolean(a.configuration)) ||
+      Number(b.kind === 'data_type_changed') - Number(a.kind === 'data_type_changed') ||
+      Number(b.certainty === 'observed') - Number(a.certainty === 'observed')) : [...result.coverage, ...result.entries];
     const rows = combined.slice(offset, offset + limit + 1).map(row => ({ kind: row.kind,
       category: row.certainty === 'observed' ? 'direct_observation' : 'sample_observation',
       confidence: row.certainty === 'observed' ? 'high' : 'limited', certainty: row.certainty,
@@ -263,7 +278,8 @@ export class Investigation {
       ...(row.configuration !== undefined ? { configurationHint: row.configuration } : {}),
     }));
     return { summary: { beforeSessionId: before, afterSessionId: after, changes: combined.length + result.omitted,
-      valueChangeScope: 'approved_scalar_witnesses' }, ...offsetPage(rows, limit, offset) };
+      valueChangeScope: 'approved_scalar_witnesses' }, ...offsetPage(rows, limit, offset, rows.length > limit || result.omitted > 0),
+      rows: rows.slice(0, limit) };
   }
 
   evidence(sessionId: string, evidenceId: string, limit: number, offset: number): View {
@@ -271,13 +287,107 @@ export class Investigation {
     const row = this.#row(sessionId, evidenceId);
     const parent = row.parent_id && this.store.search({ sessionId, id: row.parent_id, limit: 1 })[0];
     const scalars = this.#validScalars(sessionId, evidenceId);
-    const values = scalars.slice(offset, offset + limit + 1).map(item => ({ ...this.#projection.field(item.path), value: item.value,
-      category: 'direct_observation', confidence: 'high', review: 'locally_approved_scalar', evidenceId }));
+    const scoped = this.#disclosures.filter(item => item.sessionId === sessionId && item.evidenceId === evidenceId);
+    const values = [...scalars.map(item => ({ ...this.#projection.field(item.path), value: item.value,
+      category: 'direct_observation', confidence: 'high', review: 'locally_approved_scalar', evidenceId })),
+    ...scoped.map(item => ({ path: item.path, value: item.value, evidenceId, category: 'direct_observation', confidence: 'high',
+      review: 'locally_approved_' + item.kind }))].slice(offset, offset + limit + 1);
     const laboratory = values.length > limit ? [] :
-      this.#read.labResults(sessionId, limit + 1 - values.length, Math.max(0, offset - scalars.length), evidenceId).map(labProof);
+      this.#read.labResults(sessionId, limit + 1 - values.length, Math.max(0, offset - scalars.length - scoped.length), evidenceId).map(labProof);
     return { summary: { sessionId, ...this.#projection.evidence(row), parentEvidenceId: parent ? safeId(parent.id) : null,
       failureCode: row.failure === null ? null : issue(row.failure), storedBytes: row.body_bytes },
       ...offsetPage([...values, ...laboratory], limit, offset) };
+  }
+
+  brief(input: BriefInput) {
+    for (const id of input.sessionIds) this.#session(id);
+    const key = JSON.stringify(input);
+    if (this.#cachedBrief?.key === key) return this.#cachedBrief.data;
+    const sections: Section[] = [];
+    const missing = new Set<string>();
+    const add = (id: string, items: unknown[], limited = false) => {
+      const section = sections.find(section => section.id === id);
+      if (section) {
+        section.items.push(...items);
+        section.limited ||= limited;
+      } else sections.push({ id, items, limited });
+    };
+    const sessionSummaries = input.sessionIds.map((id, index) => {
+      const session = this.#session(id);
+      const records = this.#read.records(id, sessionCap + 1);
+      if (records > sessionCap) {
+        missing.add('session_workload_limit');
+        return { id, status: status(session.status), recordsAtLeast: records };
+      }
+      const security = this.store.security.search(session, { limit: Math.min(input.maxItems, 4) });
+      const js = this.store.javascript.summary(id);
+      const jsIncomplete = this.store.javascript.incomplete(id);
+      const schema = this.#read.schemaCoverage(id);
+      if (js.pending) missing.add('javascript_pending');
+      if (security.pending) missing.add('security_pending');
+      if (jsIncomplete) missing.add('javascript_partial');
+      if (security.incomplete) missing.add('security_partial');
+      if (schema.partial) missing.add('schema_partial');
+      if (security.captureIncomplete) missing.add('capture_partial');
+      add('security', security.findings.map(row => ({ session: index + 1, rule: choice(ruleIds, row.ruleId),
+        severity: row.severity, classification: row.classification, witness: safeId(row.evidenceIds[0] ?? ''),
+        witnesses: row.evidenceCount, labDetection: row.laboratoryEvidenceIds.length > 0 })), security.nextCursor !== null);
+      const work = this.#read.javascriptWork(id, javascriptSources + 1);
+      if (work.sources > javascriptSources || work.bytes > javascriptBytes) missing.add('javascript_workload_limit');
+      else {
+        const result = this.store.javascript.search(id, { limit: Math.min(48, input.maxItems * 4), focused: true });
+        const scripts = new Map<string, { session: number; evidenceId: string; source: number | null;
+          observations: unknown[]; keys: Set<string> }>();
+        let limited = result.more || result.correlationSampleLimited;
+        for (const row of result.observations) {
+          const kind = this.#projection.observationKind(row.kind);
+          if (!kind) continue;
+          const label = this.#projection.label(kind, row.label).label;
+          const source = row.evidenceId + '/' + row.sourceIndex;
+          const group = scripts.get(source) ?? { session: index + 1, evidenceId: safeId(row.evidenceId),
+            source: row.sourceIndex, observations: [], keys: new Set<string>() };
+          const links = [...new Map(row.links.map(link => [link.kind + '/' + link.evidenceId, {
+            evidenceId: safeId(link.evidenceId), kind: link.kind, confidence: link.confidence,
+          }])).values()];
+          const key = JSON.stringify([kind, label, links]);
+          if (group.keys.has(key)) continue;
+          if (group.keys.size >= 3) { limited = true; continue; }
+          group.keys.add(key);
+          group.observations.push({ kind, label, line: position(row.line), confidence: row.confidence, links: links.slice(0, 2) });
+          limited ||= links.length > 2;
+          scripts.set(source, group);
+        }
+        add('javascript', [...scripts.values()].map(({ keys: _keys, ...group }) => group), limited);
+      }
+      const failures = issueCounts(Object.entries(session.stats?.omissions ?? {})).sort((a, b) => b.count - a.count);
+      const coverage = [
+        ...failures.map(item => ({ session: index + 1, source: 'capture', ...item })),
+        ...issueCounts(security.issues.map(item => [item.code, item.evidence])).map(item => ({ session: index + 1, source: 'security', ...item })),
+      ];
+      add('coverage', coverage.slice(0, 6), coverage.length > 6);
+      return { id, status: status(session.status), records, origins: session.origins.length, captureIncomplete: security.captureIncomplete,
+        schema: [schema.complete, schema.partial], js: [js.total, js.pending, jsIncomplete],
+        security: [security.total, security.pending, security.incomplete] };
+    });
+    const [baseline, ...later] = input.sessionIds;
+    for (const id of later) {
+      try {
+        const change = this.compare(baseline!, id, Math.min(input.maxItems, 4), 0, true);
+        add('changes', change.rows.map(row => ({ session: input.sessionIds.indexOf(id) + 1, kind: row.kind,
+          path: row.path, route: row.route, certainty: row.certainty, before: row.beforeEvidenceIds[0], after: row.afterEvidenceIds[0] })),
+        Boolean(change.hasMore));
+      } catch (error) {
+        if (!(error instanceof WieError) || error.code !== 'WORKLOAD_LIMIT') throw error;
+        missing.add('comparison_workload_limit');
+      }
+    }
+    const approved = this.#disclosures.filter(item => input.sessionIds.includes(item.sessionId));
+    if (approved.length) add('approved', approved.map(item => ({ ...item, sessionId: undefined, session: input.sessionIds.indexOf(item.sessionId) + 1 })));
+    const order = ['security', 'changes', 'javascript', 'approved', 'coverage'];
+    sections.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    const data = packBrief(input, sessionSummaries, sections, [...missing]);
+    this.#cachedBrief = { key, data };
+    return data;
   }
 
   coverage(id: string, section: typeof coverageSections[number], limit: number, offset: number): View {
