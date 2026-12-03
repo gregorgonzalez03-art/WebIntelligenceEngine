@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { startLab } from '../lab/server.js';
 import { securityFixtureSecrets } from '../lab/security-fixtures.js';
 import { verifyLab } from '../lab/verify.js';
@@ -183,6 +185,27 @@ test('Chromium captures large and nested evidence, advanced targets and controll
       assert.ok(!results.includes(secret));
       assert.ok(!disk.includes(Buffer.from(secret)));
       assert.ok(!wal.includes(Buffer.from(secret)));
+    }
+    const client = new Client({ name: 'wie-chromium-lab', version: '1.0.0' });
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: [resolve('dist/src/mcp/main.js'), '--db', database,
+        '--session', before.id, '--session', after.id, '--session', security.session.id] }));
+    try {
+      const overview = await client.callTool({ name: 'wie_overview', arguments: { sessionId: after.id } });
+      assert.equal(overview.isError, undefined);
+      const coverage = await client.callTool({ name: 'wie_coverage', arguments: {
+        sessionId: security.session.id, section: 'lab', limit: 3,
+      } });
+      assert.equal(coverage.isError, undefined);
+      const payload = coverage.structuredContent as { items: { evidenceId: string; category: string }[] } | undefined;
+      assert.ok(payload);
+      const { items } = payload;
+      assert.equal(items.length, 3);
+      assert.ok(items.every(item => item.category === 'laboratory_verified_detection' &&
+        security.proofs.some(proof => proof.evidenceId === item.evidenceId)));
+      for (const secret of Object.values(securityFixtureSecrets)) assert.ok(!JSON.stringify(coverage).includes(secret));
+    } finally {
+      await client.close();
     }
   } finally {
     if (!closed) store.close();

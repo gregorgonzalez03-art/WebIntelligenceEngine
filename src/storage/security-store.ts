@@ -145,22 +145,23 @@ export class SecurityStore {
     if (more) rows.pop();
     const evidence = this.db.prepare([
       'SELECT e.id FROM security_witnesses w JOIN evidence e ON e.seq=w.evidence_seq WHERE w.finding_id=?',
-      'ORDER BY w.evidence_seq LIMIT ?',
+      'AND e.session_id=? ORDER BY w.evidence_seq LIMIT ?',
     ].join(' '));
-    const count = this.db.prepare('SELECT count(*) AS total FROM security_witnesses WHERE finding_id=?');
+    const count = this.db.prepare('SELECT count(*) AS total FROM security_witnesses w JOIN evidence e ON e.seq=w.evidence_seq' +
+      ' WHERE w.finding_id=? AND e.session_id=?');
     const lab = this.db.prepare([
       'SELECT r.evidence_id FROM lab_results r JOIN evidence e ON e.id=r.evidence_id',
-      'JOIN security_witnesses w ON w.evidence_seq=e.seq WHERE r.session_id=? AND r.code=? AND w.finding_id=?',
+      'JOIN security_witnesses w ON w.evidence_seq=e.seq WHERE r.session_id=? AND e.session_id=r.session_id AND r.code=? AND w.finding_id=?',
       'ORDER BY w.evidence_seq LIMIT ?',
     ].join(' '));
     const findings = rows.map(row => {
       const id = String(row.id);
       const ruleId = row.rule_id as SecurityRuleId;
       const verified = lab.all(session.id, labSecurityCode(ruleId), id, witnessLimit).map(item => String(item.evidence_id));
-      const sampled = evidence.all(id, witnessLimit).map(item => String(item.id));
+      const sampled = evidence.all(id, session.id, witnessLimit).map(item => String(item.id));
       const evidenceIds = [...new Set([...(filters.id ? [filters.id] : []), ...verified, ...sampled])].slice(0, witnessLimit);
       return { id, ruleId, ...securityRules[ruleId], evidenceIds,
-        evidenceCount: Number(count.get(id)?.total ?? 0), laboratoryEvidenceIds: verified };
+        evidenceCount: Number(count.get(id, session.id)?.total ?? 0), laboratoryEvidenceIds: verified };
     });
     return { sessionId: session.id, ...this.coverage(session), findings,
       nextCursor: more ? findings.at(-1)?.id ?? null : null };

@@ -25,3 +25,19 @@ Resultados del 2 de diciembre de 2026 en Windows con Node 24.15.0 y el Chromium 
 | `node --test --test-name-pattern "advanced targets" dist/tests/lab.test.js` | 1 de 1, con 17 comprobaciones de seguridad vinculadas a evidencias |
 | `npm.cmd run typecheck` | Correcto |
 | `npm.cmd test` | 24 de 24, incluidas las 3 pruebas de Chromium |
+
+## Aceptación del hito 5
+
+`tests/phase05.test.ts` inicia un proceso real con el transporte stdio del SDK y lo consulta desde un cliente MCP. Comprueba descubrimiento de nueve herramientas, aislamiento de sesiones y testigos, paginación por bytes, presupuestos acumulados, cobertura pendiente o incompleta, aprobaciones de escalares, argumentos inválidos y cierre del proceso. Las muestras incluyen texto de inyección, etiquetas con identificadores y valores sensibles sintéticos. Las pruebas revisan respuestas, errores y stderr, comparan los bytes y archivos de la base antes y después de la conexión, y comprueban el rechazo de esquemas viejos, WAL pendiente y cambios en la base. El laboratorio de Chromium también consulta por MCP los resultados de detección ya persistidos.
+
+Ejecuta la prueba enfocada con `npm.cmd run build` y `node --test dist/tests/phase05.test.js`. `npm.cmd test` incluye las tres integraciones con Chromium y las pruebas MCP.
+
+Resultados en Windows con Node 24.15.0 y el Chromium ya instalado por Playwright.
+
+| Verificación | Resultado |
+| --- | --- |
+| `npm.cmd run typecheck` | Correcto |
+| `node --test dist/tests/phase05.test.js` | 5 de 5 |
+| `npm.cmd test` fuera del sandbox de comandos | 29 de 29, incluidas las 3 pruebas de Chromium |
+
+El primer intento de regresión agotó el tiempo de las tres pruebas de Chromium dentro del sandbox. La repetición con el navegador instalado, fuera de ese sandbox, completó la suite.

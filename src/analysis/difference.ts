@@ -104,7 +104,8 @@ function witnesses<T>(a: Map<T, string>, b: Map<T, string>): string[] {
   return unique;
 }
 
-export function compareSessions(store: EvidenceStore, beforeId: string, afterId: string, limit = 1000) {
+export function compareSessions(store: EvidenceStore, beforeId: string, afterId: string, limit = 1000,
+    includeValueChange: (path: string, before: string[], after: string[]) => boolean = () => true) {
   const before = store.session(beforeId);
   const after = store.session(afterId);
   const entries: Difference[] = [];
@@ -178,8 +179,11 @@ export function compareSessions(store: EvidenceStore, beforeId: string, afterId:
             detail: [...earlier.types.keys()].sort().join('/') + ' → ' + [...later.types.keys()].sort().join('/') });
         }
         if (!earlier.limited && !later.limited && earlier.values.size && later.values.size && unequal(earlier.values, later.values)) {
-          emit({ ...base, kind: 'sanitized_value_changed', certainty: stable ? 'observed' : 'coverage_uncertain',
-            before: witnesses(earlier.values, later.values), after: witnesses(later.values, earlier.values) });
+          const before = witnesses(earlier.values, later.values);
+          const after = witnesses(later.values, earlier.values);
+          if (includeValueChange(path, before, after)) {
+            emit({ ...base, kind: 'sanitized_value_changed', certainty: stable ? 'observed' : 'coverage_uncertain', before, after });
+          }
         }
       }
     }

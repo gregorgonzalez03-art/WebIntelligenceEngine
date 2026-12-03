@@ -13,6 +13,7 @@ import { endpointOf, fieldInsertSql, insertFields, logicalSize, prepareEvidence,
 import { schemaVersion } from './schema.js';
 import { JavaScriptStore } from './javascript-store.js';
 import { SecurityStore } from './security-store.js';
+import { InvestigationQueries } from './investigation-queries.js';
 
 export interface SearchOptions {
   sessionId?: string;
@@ -29,6 +30,7 @@ export interface SearchOptions {
   kind?: Field['types'][number];
   mime?: string;
   state?: string;
+  status?: number;
   target?: string;
   delivery?: string;
   failure?: string;
@@ -164,6 +166,10 @@ export class EvidenceStore {
 
   close(): void {
     this.#db.close();
+  }
+
+  investigation(): InvestigationQueries {
+    return new InvestigationQueries(this.#db);
   }
 
   startSession(origins: readonly string[], bodyLimit: number, budgets?: Budgets): string {
@@ -305,11 +311,13 @@ export class EvidenceStore {
         condition.push('EXISTS (SELECT 1 FROM json_each(f.kinds) WHERE value = ?)');
         values.push(options.kind);
       }
-      clauses.push('e.id IN (SELECT f.evidence_id FROM evidence_fields f WHERE ' + condition.join(' AND ') + ')');
+      clauses.push(options.sessionId === undefined
+        ? 'e.id IN (SELECT f.evidence_id FROM evidence_fields f WHERE ' + condition.join(' AND ') + ')'
+        : 'EXISTS (SELECT 1 FROM evidence_fields f WHERE f.evidence_id=e.id AND ' + condition.join(' AND ') + ')');
     }
     for (const [column, value] of [
       ['session_id', options.sessionId], ['id', options.id], ['type', options.type], ['endpoint', options.endpoint],
-      ['shape', options.shape], ['mime', options.mime], ['state', options.state],
+      ['shape', options.shape], ['mime', options.mime], ['state', options.state], ['status', options.status],
       ['target', options.target], ['delivery', options.delivery], ['failure', options.failure],
     ] as const) {
       if (value !== undefined) {
@@ -367,12 +375,12 @@ export class EvidenceStore {
     }));
   }
 
-  endpoints(sessionId: string): Endpoint[] {
+  endpoints(sessionId: string, limit = -1, after = 0): Endpoint[] {
     return this.#db.prepare([
       'SELECT endpoint AS key, origin, count(*) AS records, sum(shape IS NOT NULL) AS json,',
       'sum(state IN (' + unavailable + ') OR fields_limited=1) AS incomplete, min(id) AS evidenceId',
-      'FROM evidence WHERE session_id=? AND endpoint IS NOT NULL GROUP BY endpoint, origin ORDER BY endpoint',
-    ].join(' ')).all(sessionId) as unknown as Endpoint[];
+      'FROM evidence WHERE session_id=? AND endpoint IS NOT NULL GROUP BY endpoint, origin ORDER BY endpoint LIMIT ? OFFSET ?',
+    ].join(' ')).all(sessionId, limit, after) as unknown as Endpoint[];
   }
 
   endpointRows(sessionId: string, endpoint: string): Iterable<StructuralRow> {

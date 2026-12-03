@@ -17,6 +17,9 @@ interface ObservationFilters {
   query?: string;
   kind?: ObservationKind;
   limit?: number;
+  offset?: number;
+  issueOffset?: number;
+  issuesOnly?: boolean;
 }
 
 function checkedLimit(limit: number): number {
@@ -132,15 +135,16 @@ export class JavaScriptStore {
 
   search(sessionId: string, filters: ObservationFilters = {}) {
     const limit = checkedLimit(filters.limit ?? 50);
-    const where = 'WHERE e.session_id=? AND e.js_kind IS NOT NULL AND (? IS NULL OR e.id=?)';
-    const args = [sessionId, filters.id ?? null, filters.id ?? null] as const;
-    const rows = this.db.prepare([
+    const where = 'WHERE e.session_id=? AND e.js_kind IS NOT NULL' + (filters.id === undefined ? '' : ' AND e.id=?');
+    const args = filters.id === undefined ? [sessionId] : [sessionId, filters.id];
+    const rows = filters.issuesOnly ? [] : this.db.prepare([
       'SELECT e.id,e.url,s.source_index,s.revision,s.issues AS source_issues,i.issues AS input_issues,o.value AS observation',
       'FROM evidence e JOIN js_sources s ON s.evidence_id=e.id JOIN js_inputs i ON i.hash=s.input_hash',
       'JOIN json_each(i.observations) o', where,
       "AND (? IS NULL OR instr(lower(json_extract(o.value,'$.label')),lower(?))>0)",
-      "AND (? IS NULL OR json_extract(o.value,'$.kind')=?) ORDER BY e.seq,s.source_index,o.key LIMIT ?",
-    ].join(' ')).all(...args, filters.query ?? null, filters.query ?? null, filters.kind ?? null, filters.kind ?? null, limit + 1);
+      "AND (? IS NULL OR json_extract(o.value,'$.kind')=?) ORDER BY e.seq,s.source_index,o.key LIMIT ? OFFSET ?",
+    ].join(' ')).all(...args, filters.query ?? null, filters.query ?? null, filters.kind ?? null, filters.kind ?? null,
+      limit + 1, filters.offset ?? 0);
     const more = rows.length > limit;
     if (more) rows.pop();
     const correlations = new JavaScriptCorrelations(this.db, sessionId);
@@ -161,8 +165,8 @@ export class JavaScriptStore {
     const coverage = this.db.prepare([
       'SELECT e.id,s.source_index,s.revision,s.issues AS source_issues,i.issues AS input_issues,i.omitted_observations',
       'FROM evidence e JOIN js_sources s ON s.evidence_id=e.id LEFT JOIN js_inputs i ON i.hash=s.input_hash',
-      where, "AND (s.issues<>'[]' OR i.issues<>'[]' OR s.revision<>?) ORDER BY e.seq,s.source_index LIMIT ?",
-    ].join(' ')).all(...args, javascriptRevision, limit + 1);
+      where, "AND (s.issues<>'[]' OR i.issues<>'[]' OR s.revision<>?) ORDER BY e.seq,s.source_index LIMIT ? OFFSET ?",
+    ].join(' ')).all(...args, javascriptRevision, limit + 1, filters.issueOffset ?? 0);
     const moreIssues = coverage.length > limit;
     if (moreIssues) coverage.pop();
     const issues = coverage.map(row => ({

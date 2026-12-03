@@ -35,7 +35,7 @@ export class JavaScriptCorrelations {
     if (observation.mapUrl) {
       const url = observation.mapUrl;
       const available = this.#maps.get(url) ?? this.db.prepare([
-        "SELECT id FROM evidence WHERE session_id=? AND url=? AND js_kind='map'",
+        "SELECT id FROM evidence INDEXED BY evidence_js WHERE session_id=? AND url=? AND js_kind='map' AND js_kind IS NOT NULL",
         "ORDER BY (state='captured') DESC,seq DESC LIMIT ?",
       ].join(' ')).all(this.sessionId, url, maxWitnesses).map(row => ({
         evidenceId: String(row.id), match: observation.label, kind: 'captured_map_url', confidence: 'direct_evidence',
@@ -66,7 +66,7 @@ export class JavaScriptCorrelations {
 
   #byPath(path: string): EvidenceLink[] {
     const exact = this.#exact.get(path) ?? this.db.prepare([
-      'SELECT f.evidence_id FROM evidence_fields f JOIN evidence e ON e.id=f.evidence_id',
+      'SELECT f.evidence_id FROM evidence e INDEXED BY evidence_session CROSS JOIN evidence_fields f ON e.id=f.evidence_id',
       'WHERE e.session_id=? AND f.path=? AND f.kinds<>? ORDER BY e.seq DESC LIMIT ?',
     ].join(' ')).all(this.sessionId, path, '["redacted"]', maxWitnesses).map(row => ({
       evidenceId: String(row.evidence_id), match: path, kind: 'json_path', confidence: 'heuristic',
@@ -78,7 +78,7 @@ export class JavaScriptCorrelations {
   #indexNames(): void {
     this.#sampled = true;
     const sample = this.db.prepare([
-      'SELECT e.id,f.path FROM evidence e JOIN evidence_fields f ON f.evidence_id=e.id',
+      'SELECT e.id,f.path FROM evidence e INDEXED BY evidence_session CROSS JOIN evidence_fields f ON f.evidence_id=e.id',
       'WHERE e.session_id=? AND f.path<>? AND f.kinds<>? ORDER BY e.seq DESC,f.path LIMIT ?',
     ].join(' ')).all(this.sessionId, '$', '["redacted"]', maxSampleFields + 1);
     this.limited = sample.length > maxSampleFields;
