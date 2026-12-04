@@ -15,7 +15,7 @@ import { EvidenceStore } from '../src/storage/evidence-store.js';
 const origin = 'https://private-origin.invalid';
 const untrusted = '<script>globalThis.WIE_UNTRUSTED_1973 = true</script>';
 const secret = 'lab_privacy_secret_98151';
-const fixture = { config: { rolloutEnabled: true, retryCount: 2, customerId: 719231, password: secret } };
+const fixture = { config: { rolloutEnabled: true, retryCount: 2, tier: 1, customerId: 719231, password: secret } };
 
 function record(store: EvidenceStore, session: string, path: string, body: string, other: Partial<RawEvidence> = {}) {
   const id = evidenceId();
@@ -56,6 +56,21 @@ test('desktop process validates IPC and keeps sessions and local evidence scoped
     assert.match(eligible, /rolloutEnabled/);
     assert.match(eligible, /retryCount/);
     assert.doesNotMatch(eligible, /customerId|password|719231|lab_privacy_secret/);
+    const discoveries = await client.request({ method: 'discoveries', input: { sessionId: first } });
+    assert.ok(discoveries.ok);
+    assert.match(JSON.stringify(discoveries.value), new RegExp(json));
+    const search = await client.request({ method: 'globalSearch', input: { sessionIds: [second], query: 'config', category: 'schema' } });
+    assert.deepEqual(search, { ok: true, value: { rows: [], next: null, limited: [] } });
+    assert.ok((await client.request({ method: 'nameSession', input: { sessionId: first, name: 'Sesión inicial' } })).ok);
+    const restarted = new DesktopService(root, resolve('.'));
+    assert.equal(restarted.handlers.sessions({ offset: 0, query: first }).rows[0]?.name, 'Sesión inicial');
+    const report = await client.request({ method: 'report', input: { sessionId: first } });
+    assert.ok(report.ok);
+    const token = (report.value as { token: string }).token;
+    assert.ok((await client.request({ method: 'saveReport', input: { token } })).ok);
+    assert.ok(!(await client.request({ method: 'saveReport', input: { token: evidenceId() } })).ok);
+    const executive = await client.request({ method: 'report', input: { sessionId: first, format: 'executive' } });
+    assert.ok(executive.ok && String((executive.value as { markdown: string }).markdown).startsWith('# Informe ejecutivo'));
     const noApproval = await client.request({ method: 'handoff', input: { reviewId: evidenceId(), approved: false } });
     assert.ok(!noApproval.ok);
     assert.equal(noApproval.error.code, 'INVALID_ARGUMENTS');
@@ -74,7 +89,7 @@ test('preparation resumes bounded batches and a reviewed MCP brief links evidenc
   const second = store.startSession([origin], 65536);
   const outside = store.startSession([origin], 65536);
   const json = record(store, first, '/api/config', JSON.stringify(fixture));
-  const jsonAfter = record(store, second, '/api/config', '{"config":{"added":17,"rolloutEnabled":7,"retryCount":2}}');
+  const jsonAfter = record(store, second, '/api/config', '{"config":{"added":17,"rolloutEnabled":true,"retryCount":2,"tier":"standard"}}');
   const script = record(store, first, '/app.js', 'const config = { enabled: true }; void fetch("/api/config");', {
     mime: 'application/javascript', resource: 'Script',
   });
@@ -136,6 +151,9 @@ test('preparation resumes bounded batches and a reviewed MCP brief links evidenc
     const brief = data.summary;
     assert.ok(Buffer.byteLength(JSON.stringify(brief)) <= 3100);
     const sections = brief.groups.map(group => group.section);
+    assert.ok(brief.groups.some(group => group.section === 'changes' &&
+      JSON.stringify(group.data).includes('"types":{"before":["number"],"after":["string"]}')));
+    assert.doesNotMatch(JSON.stringify(brief), /standard/);
     for (const section of ['security', 'changes', 'javascript', 'approved']) assert.ok(sections.includes(section), section);
     for (const id of [json, jsonAfter, script, html]) assert.ok(JSON.stringify(brief).includes(id), id);
     const limits = data.connectionBudget;

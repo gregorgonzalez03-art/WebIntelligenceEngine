@@ -84,3 +84,10 @@ summary { cursor: pointer; color: var(--blue) }
 .checks { display: grid; gap: 8px; margin: 9px 0 }
 .checks label { display: flex; align-items: baseline; gap: 7px }
 .stack > * { margin-bottom: 10px }
+.json-node { white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace }
+.syntax { color: #8edac6 }
+.source-lines { white-space: pre; overflow: auto }
+@media (min-width: 1250px) {
+  body.with-detail { grid-template-columns: 218px minmax(0, 1fr) minmax(360px, 36vw) }
+  #detail { position: sticky; top: 0; height: 100vh; width: auto; box-shadow: none }
+}

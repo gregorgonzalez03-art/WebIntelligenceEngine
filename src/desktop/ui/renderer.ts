@@ -2,6 +2,7 @@ import type { DesktopAPI } from '../client.js';
 import type { Input } from '../contracts.js';
 import type { Job } from '../jobs.js';
 import type { Session } from '../../storage/evidence-store.js';
+import { jsonViewer, sourceViewer } from './viewers.js';
 import { button, code, date, disclosure, element, formatted, input, json, label, muted, panel, select, table, tag } from './elements.js';
 import { activeJob, captureControls, jobContents, researchControls, selectionKey, selectionLabel, value, type WorkflowState } from './workflows.js';
 
@@ -11,7 +12,7 @@ const get = (id: string) => document.getElementById(id)!;
 const main = get('workspace');
 const detail = get('detail');
 const notice = get('notice');
-const views = ['Resumen', 'Sesiones', 'Captura', 'Red', 'Estructura JSON', 'JavaScript', 'Seguridad y privacidad',
+const views = ['Resumen', 'Sesiones', 'Captura', 'Descubrimientos', 'Búsqueda global', 'Red', 'Estructura JSON', 'JavaScript', 'Seguridad y privacidad',
   'Comparación', 'Investigación IA', 'Informes', 'Configuración'] as const;
 type View = typeof views[number];
 const sections = ['Investigación', 'Evidencia', 'Preparación'];
@@ -33,7 +34,7 @@ let statusCode = '';
 let field = '';
 let cursor: number | string | undefined;
 const previous: (typeof cursor)[] = [];
-let latest: Session[] = [];
+let latest: (Session & { name: string })[] = [];
 let viewId = 0;
 let detailId = 0;
 let isPolling = false;
@@ -68,7 +69,7 @@ function navigate(view: View) {
 }
 
 for (const [index, name] of views.entries()) {
-  const sectionIndex = [0, 3, 8].indexOf(index);
+  const sectionIndex = [0, 3, 10].indexOf(index);
   if (sectionIndex >= 0) get('navigation').append(element('h2', '', sections[sectionIndex]));
   const control = button(name, () => navigate(name));
   control.dataset.view = name;
@@ -82,7 +83,8 @@ function addScope(id: string) {
   scope.sessions.push(id);
   scope.research = null;
   showContext();
-  if (current === 'Sesiones' || current === 'Investigación IA') render();
+  if (current === 'Búsqueda global') { searchPosition = {}; searchHistory.length = 0; }
+  if (current === 'Sesiones' || current === 'Investigación IA' || current === 'Búsqueda global') render();
 }
 
 function pick(id: string) {
@@ -95,7 +97,7 @@ function pick(id: string) {
 function showContext() {
   const options: (readonly [string, string])[] = [['', 'Selecciona una sesión']];
   if (sessionId && !latest.some(row => row.id === sessionId)) options.push([sessionId, sessionId.slice(0, 8)]);
-  options.push(...latest.map(row => [row.id, row.id.slice(0, 8) + ' · ' + date(row.started_at)] as const));
+  options.push(...latest.map(row => [row.id, (row.name || row.id.slice(0, 8)) + ' · ' + date(row.started_at)] as const));
   const control = select(options, sessionId);
   control.setAttribute('aria-label', 'Sesión activa');
   control.id = 'session-context';
@@ -141,11 +143,12 @@ const witness = (id: string, session = sessionId) => {
 const links = (ids: string[], session = sessionId) => element('div', 'links', ...ids.map(id => witness(id, session)));
 const amount = (value: number) => formatted.format(value);
 
-function showEvidence(session: string, id: string) {
+function showEvidence(session: string, id: string, line?: number) {
   const sequence = ++detailId;
   detail.hidden = false;
+  document.body.classList.add('with-detail');
   function chrome(...contents: Node[]) {
-    const close = button('Cerrar', () => { detailId++; detail.hidden = true; });
+    const close = button('Cerrar', closeEvidence);
     detail.replaceChildren(element('header', '', element('h2', '', 'Detalle de evidencia'), close), ...contents);
   }
   chrome(muted('Cargando evidencia…'));
@@ -180,7 +183,9 @@ function showEvidence(session: string, id: string) {
         meta.truncated ? 'Captura truncada' : null, meta.fields_limited ? 'Campos parciales' : null].filter(Boolean).join(' · ')),
       ...(meta.parent_id ? [element('div', 'row', 'Evidencia relacionada', witness(meta.parent_id, session))] : []),
       disclosure('Metadatos y políticas observadas', json(meta))),
-      panel('Texto sanitizado local', body === null ? muted('No hay cuerpo disponible.') : element('pre', '', body),
+      panel('Texto sanitizado local', body === null ? muted('No hay cuerpo disponible.') :
+        (line !== undefined || /javascript|ecmascript/i.test(meta.mime ?? '')) ? sourceViewer(body, line) :
+        meta.mime?.toLowerCase().includes('json') && !result.bodyLimited ? jsonViewer(body) : element('pre', '', body),
         result.bodyLimited && muted('Vista previa limitada a 32 KiB.')),
       disclosure('Campos indexados (' + fields.length + ')', table(fields, [['Ruta', row => code(row.path)],
         ['Tipos', row => row.types.join(', ')], ['Apariciones', row => row.occurrences]])),
@@ -188,6 +193,64 @@ function showEvidence(session: string, id: string) {
   }).catch(error => {
     if (sequence === detailId) chrome(element('p', 'error', error instanceof Error ? error.message : 'No se pudo leer la evidencia.'));
   });
+}
+
+function closeEvidence() {
+  detailId++;
+  detail.hidden = true;
+  document.body.classList.remove('with-detail');
+}
+
+let discoveryCategory: Input<'globalSearch'>['category'] = 'network';
+type SearchPosition = Pick<Input<'globalSearch'>, 'sessionIndex' | 'position'>;
+let searchPosition: SearchPosition = {};
+const searchHistory: SearchPosition[] = [];
+
+async function globalSearch() {
+  const q = queryInput('Texto, ruta, etiqueta o ID de regla');
+  const category = select([['network', 'Red'], ['schema', 'Rutas JSON'], ['javascript', 'JavaScript'],
+    ['security', 'Hallazgos por regla']], discoveryCategory);
+  const controls = toolbar([label('Categoría', category), label('Consulta', q, true)], () => {
+    query = q.value.trim();
+    discoveryCategory = category.value as typeof discoveryCategory;
+    searchPosition = {};
+    searchHistory.length = 0;
+  });
+  const sessionIds = scope.sessions.length ? scope.sessions : sessionId ? [sessionId] : [];
+  const workspace = element('div', '', controls, muted('Sesiones incluidas: ' +
+    (sessionIds.map(id => id.slice(0, 8)).join(', ') || 'ninguna') + '. Usa el selector superior para agregar sesiones.'));
+  if (!query || !sessionIds.length) return workspace;
+  const data = await value(api.globalSearch({ sessionIds, query, category: discoveryCategory, ...searchPosition }));
+  const previous = button('Anterior', () => { searchPosition = searchHistory.pop() ?? {}; render(); });
+  previous.disabled = searchHistory.length === 0;
+  const forward = button('Siguiente', () => {
+    if (!data.next) return;
+    searchHistory.push(searchPosition);
+    searchPosition = data.next;
+    render();
+  });
+  forward.disabled = !data.next;
+  workspace.append(table(data.rows, [['Coincidencia', row => row.label], ['Contexto', row => row.context],
+    ['Sesión', row => row.sessionId.slice(0, 8)], ['Evidencia', row => witness(row.evidenceId, row.sessionId)]]),
+  element('div', 'row pager', previous, forward));
+  if (data.limited.length) workspace.append(muted('Límite de carga en sesiones: ' + data.limited.join(', ')));
+  return workspace;
+}
+
+async function discoveries() {
+  const id = sessionId;
+  const data = await value(api.discoveries({ sessionId: id }));
+  return element('div', 'stack',
+    panel('Observaciones guardadas', muted('Muestra priorizada de hallazgos pasivos, estructura y referencias AST.'),
+      table(data.groups, [['Observación', row => row.title], ['Clasificación', row => row.classification],
+        ['Contexto', row => row.context], ['Confianza y límites', row => element('div', '', row.confidence, muted(row.limitation))],
+        ['Evidencias', row => links(row.evidenceIds, id)]])),
+    panel('Cobertura', muted('Captura ' + (data.coverage.capturePartial ? 'parcial' : 'sin brechas registradas') +
+      ' · JSON parciales ' + data.coverage.schemaPartial + ' · AST pendientes ' + data.coverage.astPending +
+      ' · AST parciales ' + data.coverage.astPartial + ' · Seguridad pendiente ' + data.coverage.securityPending +
+      (data.coverage.securityPartial ? ' · Seguridad parcial' : '') +
+      (data.coverage.astWorkloadLimited || data.coverage.fieldsLimited ? ' · Límite de carga alcanzado' : ''))),
+    panel('Cambios entre sesiones', button('Comparar sesión inicial y modificada', () => navigate('Comparación'))));
 }
 
 async function overview() {
@@ -222,9 +285,10 @@ async function sessions() {
   const q = queryInput('ID, origen o estado');
   return element('div', '', toolbar([label('Buscar sesión', q, true)], () => { query = q.value.trim(); }),
     table(data.rows, [['Inicio', row => button(date(row.started_at), () => { sessionId = row.id; showContext(); navigate('Resumen'); }, 'link')],
-      ['Sesión', row => code(row.id)], ['Orígenes', row => row.origins.join(', ')],
+      ['Sesión', row => element('div', '', row.name && element('div', '', row.name), code(row.id))], ['Orígenes', row => row.origins.join(', ')],
       ['Estado', row => tag(statusNames[row.status], row.status !== 'complete')], ['Evidencias', row => amount(row.evidence_count)],
       ['Acciones', row => element('div', 'row',
+        disclosure('Nombre', sessionName(row.id, row.name)),
         row.status !== 'running' && button(scope.sessions.includes(row.id) ? 'Agregada' : 'Agregar a IA', () => addScope(row.id)),
         row.status === 'running' && button('Recuperar', () => run(async () => {
           await value(api.recover({ sessionId: row.id })); await refreshSessions(); render();
@@ -232,6 +296,17 @@ async function sessions() {
     pager(data.next, true));
 }
 
+function sessionName(id: string, name: string) {
+  const control = input('Nombre opcional', name);
+  control.maxLength = 80;
+  return element('div', 'row', label('Nombre de sesión', control), button('Guardar', () => run(async () => {
+    await value(api.nameSession({ sessionId: id, name: control.value }));
+    await refreshSessions();
+    render();
+  })));
+}
+
+let networkSort = 'sequence';
 async function network() {
   const data = await value(api.network({ sessionId, ...(cursor ? { after: Number(cursor) } : {}), ...(query ? { query } : {}),
     ...(urlPrefix ? { url: urlPrefix } : {}), ...(field ? { field } : {}),
@@ -243,10 +318,15 @@ async function network() {
   const status = input('200', statusCode, 'number');
   const type = select([['', 'Todos'], ['http', 'HTTP'], ['ws', 'WebSocket'], ['ws_frame', 'Trama WS']], filter);
   const bodyState = select([['', 'Todos'], ...stateOptions.map(item => [item, item] as const)], state);
+  const order = select([['sequence', 'Secuencia'], ['size', 'Bytes descendentes'], ['status', 'Código HTTP']], networkSort);
+  const rows = [...data.rows];
+  if (networkSort === 'size') rows.sort((a, b) => b.body_bytes - a.body_bytes);
+  if (networkSort === 'status') rows.sort((a, b) => (a.status ?? 0) - (b.status ?? 0));
   return element('div', '', toolbar([label('Texto', q, true), label('Prefijo URL', prefix, true), label('Ruta JSON', path),
-    label('Tipo', type), label('Estado del cuerpo', bodyState), label('Código HTTP', status)], () => {
+    label('Tipo', type), label('Estado del cuerpo', bodyState), label('Código HTTP', status), label('Orden de la página', order)], () => {
     query = q.value.trim(); urlPrefix = prefix.value.trim(); field = path.value.trim(); filter = type.value; state = bodyState.value; statusCode = status.value;
-  }), table(data.rows, [['Método', row => row.method ?? row.type], ['Estado', row => row.status ?? '—'],
+    networkSort = order.value;
+  }), table(rows, [['Método', row => row.method ?? row.type], ['Estado', row => row.status ?? '—'],
     ['URL', row => button(row.url, () => showEvidence(row.session_id, row.id), 'link')],
     ['Cuerpo', row => tag(row.state, row.state !== 'captured')], ['Tipo MIME', row => row.mime ?? '—'],
     ['Bytes', row => amount(row.body_bytes)], ['ID', row => witness(row.id, row.session_id)]]), pager(data.nextCursor));
@@ -277,7 +357,9 @@ async function javascript() {
   issues ? table(data.issues, [['Evidencia', row => witness(row.evidenceId)], ['Códigos', row => row.codes.join(', ')],
     ['Observaciones omitidas', row => row.omittedObservations ?? 'Sin determinar']]) :
     table(data.observations, [['Tipo', row => row.kind], ['Etiqueta', row => code(row.label)],
-      ['Ubicación', row => row.line + ':' + row.column + (row.sourceIndex === null ? '' : ' · fuente ' + row.sourceIndex)],
+      ['Ubicación', row => row.sourceIndex === null ?
+        button(row.line + ':' + row.column, () => showEvidence(sessionId, row.evidenceId, row.line), 'link') :
+        row.line + ':' + row.column + ' · fuente ' + row.sourceIndex],
       ['Criterio', row => row.confidence === 'naming_heuristic' ? 'Heurística de nombre' : 'Observación AST'],
       ['Evidencia', row => witness(row.evidenceId)], ['Correlaciones', row => element('div', 'links', ...row.links.map(item =>
         element('div', '', item.kind + ' · ' + (item.confidence === 'heuristic' ? 'Heurística' : 'Directa'), witness(item.evidenceId))))]]),
@@ -306,13 +388,13 @@ async function comparison() {
   const base = select([['', 'Sesiones recientes'], ...latest.filter(row => row.id !== sessionId)
     .map(row => [row.id, row.id.slice(0, 8) + ' · ' + date(row.started_at)] as const)], baseline);
   base.addEventListener('change', () => { id.value = base.value; });
-  const search = toolbar([label('Sesión base', id, true), label('Elegir base', base), label('Filtrar cambio', q, true)], () => {
+  const search = toolbar([label('Sesión inicial', id, true), label('Elegir sesión inicial', base), label('Filtrar cambio', q, true)], () => {
     query = q.value.trim(); baseline = id.value.trim();
   });
   if (!baseline) return element('div', '', search, muted('Elige una sesión base para compararla con la sesión activa.'));
   try {
     const data = await value(api.comparison({ sessionId, baseline, offset, ...(query ? { query } : {}) }));
-    return element('div', '', search, data.omitted > 0 && muted(data.omitted + ' cambios quedaron fuera del límite de comparación.'),
+    return element('div', '', search, muted('Sesión modificada: ' + sessionId), data.omitted > 0 && muted(data.omitted + ' cambios quedaron fuera del límite de comparación.'),
       table(data.rows, [['Cambio', row => code(row.kind)], ['Contexto', row => [row.path, row.endpoint, row.detail].filter(Boolean).join(' · ')],
         ['Certeza', row => row.certainty === 'observed' ? 'Observado' : row.certainty === 'sample_only' ? 'Muestra' : 'Cobertura incierta'],
         ['Antes', row => links(row.before, baseline)], ['Después', row => links(row.after)]]), pager(data.next, true));
@@ -322,14 +404,18 @@ async function comparison() {
 function reports(id: string) {
   const output = element('div');
   const base = input('UUID opcional', baseline);
-  return element('div', '', panel('Informe local en Markdown', label('Sesión base para comparar', base),
+  const format = select([['executive', 'Ejecutivo'], ['technical', 'Técnico']], 'technical');
+  return element('div', '', panel('Informe local en Markdown', label('Sesión base para comparar', base), label('Formato', format),
     muted('Incluye referencias de evidencia y brechas de cobertura. Revisa el contenido local antes de compartirlo.'),
     button('Generar informe', () => run(async () => {
       output.replaceChildren(muted('Generando informe…'));
       try {
-        const report = await value(api.report({ sessionId: id, ...(base.value.trim() ? { baseline: base.value.trim() } : {}) }));
+        const report = await value(api.report({ sessionId: id, format: format.value === 'executive' ? 'executive' : 'technical',
+          ...(base.value.trim() ? { baseline: base.value.trim() } : {}) }));
         output.replaceChildren(panel('Vista del informe', button('Copiar Markdown', () => run(async () => {
           await value(api.copy({ source: 'report', token: report.token })); message('Informe copiado.');
+        })), button('Guardar Markdown…', () => run(async () => {
+          if (await value(api.saveReport({ token: report.token }))) message('Informe guardado.');
         })), element('pre', '', report.markdown)));
       } catch (error) { output.replaceChildren(); throw error; }
     }), 'primary')), output);
@@ -343,7 +429,7 @@ async function settings() {
       const next = await value(api.database({}));
       if (next.database !== data.database) {
         sessionId = baseline = ''; resetFilters(); scope.sessions = []; scope.selections.clear(); scope.research = null;
-        detailId++; detail.hidden = true; await refreshSessions(); render();
+        closeEvidence(); await refreshSessions(); render();
       }
     }))), panel('Presupuestos de captura predeterminados', json(data.capture)));
 }
@@ -352,6 +438,7 @@ const actions = { run, job: updateJob, notify: message };
 async function view() {
   if (current === 'Sesiones') return sessions();
   if (current === 'Captura') return captureControls(api, actions, scope);
+  if (current === 'Búsqueda global') return globalSearch();
   if (current === 'Configuración') return settings();
   if (current === 'Investigación IA') {
     return researchControls(api, actions, scope, () => { showContext(); render(); }, showEvidence);
@@ -359,6 +446,7 @@ async function view() {
   if (!sessionId) return panel('Selecciona una sesión', muted('Abre una sesión guardada o inicia una captura en Chromium.'),
     element('div', 'row', button('Ver sesiones', () => navigate('Sesiones')), button('Ir a captura', () => navigate('Captura'), 'primary')));
   if (current === 'Resumen') return overview();
+  if (current === 'Descubrimientos') return discoveries();
   if (current === 'Red') return network();
   if (current === 'Estructura JSON') return schema();
   if (current === 'JavaScript') return javascript();

@@ -277,3 +277,15 @@ npm.cmd test
 ```
 
 La suite usa Chromium real y SQLite temporal. Incluye migraciones, recuperación, paginación estable, presupuestos, cuerpos grandes, targets, diferencias, políticas HTTP y redacción de secretos sintéticos. El trabajo posterior figura en [ROADMAP.md](ROADMAP.md).
+# Escritorio Windows x64 · hito 6B
+
+Desde el repositorio usa `npm.cmd run desktop:build` y `npm.cmd run desktop`.
+`npm.cmd run desktop -- --smoke` abre y cierra la entrada normal con datos temporales.
+
+Genera la carpeta portable con `npm.cmd run desktop:package`. La compilación usa las dependencias del lockfile y el Chromium instalado para la versión fijada de Playwright. Si Chromium falta en el equipo de construcción, usa `npx.cmd playwright install chromium`. El destino es `dist/WIE-0.1.0-win-x64-portable`. El empaquetador requiere un destino nuevo para evitar mezclar dos distribuciones.
+
+Distribuye la carpeta portable completa y abre `WIE Desktop.exe`. El equipo de destino necesita Node.js 24.15 o posterior de la serie 24 instalado como `%ProgramFiles%\nodejs\node.exe`. Electron y Chromium viajan con la distribución. WIE carece de firma de distribución propia. Los datos se guardan en el perfil de Windows y sobreviven al reemplazo de la carpeta portable. Valida una copia independiente con `node lab/windows-package-smoke.mjs`.
+
+Descubrimientos enlaza observaciones pasivas, rutas de configuración y resultados AST con sus evidencias. Búsqueda global pagina red, rutas JSON, etiquetas AST y hallazgos por regla en las sesiones elegidas para el alcance. El detalle muestra un árbol JSON para cuerpos completos dentro de la vista previa y un visor de scripts con búsqueda y líneas. Informes ofrece Markdown ejecutivo y técnico mediante un diálogo nativo.
+
+La investigación local funciona sin Codex. El traspaso revisado requiere un Codex CLI compatible instalado y autenticado. Los preajustes Rápida, Equilibrada y Profunda aplican presupuestos internos de consultas y bytes de WIE. El consumo de tokens depende de Codex. La ejecución integrada queda pendiente de verificar que el anfitrión pueda limitar las herramientas y el acceso a archivos de la investigación.

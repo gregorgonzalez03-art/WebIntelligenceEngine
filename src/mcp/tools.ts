@@ -40,8 +40,16 @@ interface Pagination { cursor?: string | undefined; limit?: number | undefined }
 export function registerTools(server: Server, investigation: Investigation, limits = connectionLimits): void {
   const registrations = new Map<string, Registration>();
   const cursors = new Map<string, { scope: string; position: Position }>();
+  const views = new Map<string, View>();
+  const reserve = limits.queryUnits >= 32 ? 8 : 0;
   let units = 0;
   let returnedBytes = 0;
+  const remaining = () => ({
+    queryUnitsRemaining: Math.max(0, limits.queryUnits - units),
+    resultBytesRemaining: Math.max(0, limits.resultBytes - returnedBytes),
+    verificationUnitsReserved: Math.min(reserve, Math.max(0, limits.queryUnits - units)),
+  });
+  const exhausted = (message: string) => result({ error: { code: 'QUERY_BUDGET', message }, connectionBudget: remaining() }, true);
 
   function register<S extends z.ZodRawShape>(name: string, description: string, cost: number, shape: S,
       read: (input: z.infer<z.ZodObject<S>>, position?: Position) => View) {
@@ -61,7 +69,15 @@ export function registerTools(server: Server, investigation: Investigation, limi
       const scope = JSON.stringify([name, filters]);
       const previous = cursor === undefined ? undefined : cursors.get(cursor);
       if (cursor !== undefined && previous?.scope !== scope) return failure('INVALID_CURSOR', 'Use a cursor from the same tool and filters.');
-      const view = investigation.snapshot(() => read(input, previous?.position));
+      const key = JSON.stringify([scope, input.limit, previous?.position]);
+      const view = investigation.snapshot(() => {
+        const cached = views.get(key);
+        if (cached) return cached;
+        const fresh = read(input, previous?.position);
+        if (views.size >= 12) views.delete(views.keys().next().value!);
+        views.set(key, fresh);
+        return fresh;
+      });
       const rows = [...(view.rows ?? [])];
       const original = rows.length;
       let output: CallToolResult;
@@ -74,18 +90,24 @@ export function registerTools(server: Server, investigation: Investigation, limi
         const offsetLimit = name === 'wie_compare' ? maxComparisonOffset : maxOffset;
         const offsetLimited = !['wie_search', 'wie_security'].includes(name) && typeof position === 'number' && position >= offsetLimit;
         token = position === undefined || offsetLimited ? null : randomUUID();
-        const budget = { queryUnitsRemaining: Math.max(0, limits.queryUnits - units), resultBytesRemaining: limits.resultBytes };
+        const budget = remaining();
         const data = { summary: view.summary ?? {}, items: rows, nextCursor: token,
           truncation: { page: Boolean(view.hasMore), output: outputLimited, workload: offsetLimited,
-            details: Boolean(view.detailsLimited) }, ...(name === 'wie_brief' ? { connectionBudget: budget } : {}) };
+            details: Boolean(view.detailsLimited) }, connectionBudget: budget };
         output = result(data);
-        if (name === 'wie_brief') {
-          budget.resultBytesRemaining = Math.max(0, limits.resultBytes - returnedBytes - Buffer.byteLength(JSON.stringify(output)));
+        const available = budget.resultBytesRemaining;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const next = Math.max(0, available - Buffer.byteLength(JSON.stringify(output)));
+          if (next === budget.resultBytesRemaining) break;
+          budget.resultBytesRemaining = next;
           output = result(data);
         }
         const bytes = Buffer.byteLength(JSON.stringify(output));
         if (bytes <= maxResultBytes) {
-          if (returnedBytes + bytes > limits.resultBytes) return failure('QUERY_BUDGET', 'Connection result budget exhausted.');
+          if (bytes > available) {
+            if (rows.length) { rows.pop(); continue; }
+            return exhausted('Connection result budget exhausted.');
+          }
           returnedBytes += bytes;
           break;
         }
@@ -132,14 +154,15 @@ export function registerTools(server: Server, investigation: Investigation, limi
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...registrations.values()].map(entry => entry.tool) }));
   server.setRequestHandler(CallToolRequestSchema, request => {
-    if (++units > limits.queryUnits) return failure('QUERY_BUDGET', 'Connection query budget exhausted.');
+    const ceiling = limits.queryUnits - (['wie_evidence', 'wie_coverage'].includes(request.params.name) ? 0 : reserve);
+    if (units >= ceiling) return exhausted('Connection query budget exhausted for this tool.');
     const tool = registrations.get(request.params.name);
-    if (!tool) return failure('UNKNOWN_TOOL', 'Use a tool from discovery.');
-    if (units + tool.cost - 1 > limits.queryUnits) {
-      units = limits.queryUnits;
-      return failure('QUERY_BUDGET', 'Connection query budget exhausted.');
+    if (!tool) {
+      units++;
+      return failure('UNKNOWN_TOOL', 'Use a tool from discovery.');
     }
-    units += tool.cost - 1;
+    if (units + tool.cost > ceiling) return exhausted('Connection query budget exhausted for this tool.');
+    units += tool.cost;
     try { return tool.execute(request.params.arguments ?? {}); }
     catch (error) {
       if (error instanceof WieError && toolsErrorCodes.has(error.code)) {

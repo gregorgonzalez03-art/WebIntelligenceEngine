@@ -111,6 +111,19 @@ try {
   await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   await wait(() => evaluate<string>('document.getElementById("detail").textContent'), text => /<script/.test(text), 'HTML rendered as text');
   assert.equal(await evaluate('document.querySelectorAll("#detail script, #detail iframe, #detail img").length'), 0);
+  const viewerLimits = await evaluate<{ json: number; lines: number; passive: boolean; limited: boolean }>(`
+    import('wie://app/viewers.js').then(({ jsonViewer, sourceViewer }) => {
+      const tree = jsonViewer(JSON.stringify(Array.from({ length: 800 }, () => '<img src=ignored>')));
+      const source = sourceViewer(Array.from({ length: 220 }, () => 'const label = "<script>";').join('\\n'));
+      return {
+        json: tree.querySelectorAll('.json-node').length,
+        lines: source.querySelectorAll('.source-lines > div').length,
+        passive: !tree.querySelector('img') && !source.querySelector('script') && source.querySelector('.syntax') !== null,
+        limited: tree.textContent.includes('600 nodos'),
+      };
+    })
+  `);
+  assert.deepEqual(viewerLimits, { json: 600, lines: 160, passive: true, limited: true });
   assert.ok((await call('report', { sessionId: first.id })).markdown.includes(first.id));
   process.stdout.write(JSON.stringify({ electron: process.versions.electron, platform: process.platform,
     runs: [first, second].map(({ records, batches, analysisMs }) => ({ records, batches, analysisMs })),

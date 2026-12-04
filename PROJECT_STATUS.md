@@ -39,3 +39,10 @@ Open the existing repository in VS Code. Check `git status --short` and `git log
 Quota snapshot after milestone 4: 83% remaining in the 5-hour window (reset shown at 18:04), 91% weekly remaining (reset shown 9 Dec 08:04). Historical values only. GPT-6.2-Sol High was used. Continue narrowly scoped tasks, focused tests, one final regression run as needed, and concise output. Actual elapsed time includes possible approval waits; it is not a measure of model usage.
 
 Keep source backups separate from captures, profiles, databases, secrets, and installed dependencies. Preserve Git history locally; do not publish it without an explicit decision.
+# Hito 6B · validación parcial
+
+Fecha de actualización 2026-12-04. Base verificada `wie-phase6a` en `5676dc7`. WIE incorpora Descubrimientos, búsqueda global, visores acotados, nombres locales, informes Markdown y presupuestos MCP con reserva de verificación. La salida de comparación y el brief incluyen los tipos estructurales de ambos lados.
+
+La entrada normal mostró la ventana y devolvió código 0 en Windows. La regresión pasó 31 de 31 y el smoke de laboratorio comprobó los visores. Se verificó una copia del paquete fuera del repositorio con Node 24.15.0, SQLite y el Chromium incluido. La distribución disponible es `dist/WIE-0.1.0-win-x64-portable`, sin firma propia ni instalador.
+
+La prueba A/B con la ventana y el cliente IPC del checkpoint reprodujo el arranque invisible al usar `windowsHide: true`. Al cambiar únicamente esa opción, Electron informó de una ventana visible y Windows devolvió un identificador de ventana principal. El arranque corregido elimina el ocultamiento y muestra explícitamente la ventana tras el saludo del backend y la carga local. Para Codex sigue vigente el traspaso manual aprobado. El modo de solo lectura de la CLI no acredita el aislamiento de los archivos y herramientas de WIE.

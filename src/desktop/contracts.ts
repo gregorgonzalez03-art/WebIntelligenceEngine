@@ -16,7 +16,7 @@ const pair = { ...session, baseline: identifier };
 const request = {
   ...briefShape,
   objective: z.string().trim().min(1).max(1000).refine(value =>
-    !/[\p{Cc}\p{Cf}]/u.test(value) && cleanScriptLiteral(value) === value),
+    !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll('\n', '')) && value.split('\n').every(line => cleanScriptLiteral(line) === line)),
   queryUnits: z.number().int().min(16).max(connectionLimits.queryUnits).default(64),
   resultBytes: z.number().int().min(8192).max(connectionLimits.resultBytes).default(49152),
   selections: z.array(reviewSelection).max(32).default([]),
@@ -26,6 +26,12 @@ const empty = z.strictObject({});
 export const desktopSchemas = {
   sessions: z.strictObject({ ...offset, query: text.optional() }),
   overview: z.strictObject(session),
+  nameSession: z.strictObject({ ...session, name: z.string().trim().max(80).refine(name => !/[\p{Cc}\p{Cf}]/u.test(name)) }),
+  discoveries: z.strictObject(session),
+  globalSearch: z.strictObject({ sessionIds: briefShape.sessionIds, query: text,
+    category: z.enum(['network', 'schema', 'javascript', 'security']),
+    sessionIndex: z.number().int().min(0).max(7).default(0),
+    position: z.union([z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), z.string().regex(/^[0-9a-f]{64}$/)]).optional() }),
   capture: z.strictObject({
     url: z.string().trim().min(1).max(2048), origins: z.array(z.string().trim().min(1).max(512)).min(1).max(16),
     durationMs: z.number().int().min(100).max(86_400_000).optional(),
@@ -53,12 +59,13 @@ export const desktopSchemas = {
     after: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
   evidence: z.strictObject({ ...session, evidenceId: identifier }),
   comparison: z.strictObject({ ...pair, ...offset, query: text.optional() }),
-  report: z.strictObject({ ...session, baseline: identifier.optional() }),
+  report: z.strictObject({ ...session, baseline: identifier.optional(), format: z.enum(['technical', 'executive']).default('technical') }),
   research: z.strictObject(request),
   handoff: z.strictObject({ reviewId: identifier, approved: z.literal(true) }),
   settings: empty,
   database: empty,
   copy: z.strictObject({ source: z.enum(['report', 'handoff']), token: identifier }),
+  saveReport: z.strictObject({ token: identifier }),
 };
 
 export type DesktopMethod = keyof typeof desktopSchemas;

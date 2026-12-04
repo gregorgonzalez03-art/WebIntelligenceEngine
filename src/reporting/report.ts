@@ -12,6 +12,31 @@ function text(value: string | number | null): string {
     .replace(/[\x60*_[\]~]/g, character => '\\' + character);
 }
 
+export function makeExecutiveReport(store: EvidenceStore, id: string, baseline?: string): string {
+  const session = store.session(id);
+  const security = store.security.search(session, { limit: 4 });
+  const ast = store.javascript.summary(id);
+  const schema = store.investigation().schemaCoverage(id);
+  const lines = ['# Informe ejecutivo WIE', '', '- Sesión ' + text(id),
+    '- Registros observados ' + session.evidence_count,
+    '- Captura ' + (security.captureIncomplete ? 'parcial' : 'sin brechas registradas'),
+    '- JSON parciales ' + schema.partial + ' · AST pendientes ' + ast.pending + ' · Seguridad pendiente ' + security.pending,
+    '', '## Observaciones pasivas', '',
+    ...security.findings.map(row => '- ' + text(row.title) + ' · ' + text(row.limitations) +
+      ' · Evidencias ' + row.evidenceIds.slice(0, 3).map(text).join(', '))];
+  if (!security.findings.length) lines.push('Sin hallazgos guardados en esta muestra.');
+  if (security.nextCursor) lines.push('El informe técnico permite revisar más hallazgos.');
+  if (baseline) {
+    const comparison = compareSessions(store, baseline, id, 6);
+    lines.push('', '## Cambios observados', '', '- Sesión inicial ' + text(baseline),
+      ...comparison.entries.map(row => '- ' + text(row.kind) + ' · ' + text(row.path ?? row.endpoint ?? 'Muestra') +
+        ' · ' + text(row.certainty) + ' · Antes ' + row.before.map(text).join(', ') + ' · Después ' + row.after.map(text).join(', ')),
+      '- Cambios fuera del resumen ' + comparison.omitted);
+  }
+  lines.push('', 'Las observaciones describen evidencia visible al cliente y conservan las limitaciones de la muestra.', '');
+  return lines.join('\n');
+}
+
 export function makeReport(store: EvidenceStore, sessionId?: string, limit = 100, baselineId?: string): string {
   const session = store.session(sessionId);
   const rows = store.search({ sessionId: session.id, limit });

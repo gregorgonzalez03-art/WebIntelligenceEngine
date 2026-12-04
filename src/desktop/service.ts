@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compareSessions } from '../analysis/difference.js';
 import { captureBudgets } from '../capture/budgets.js';
@@ -8,11 +8,12 @@ import { ruleIds, states } from '../mcp/projection.js';
 import { reviewCandidates } from '../mcp/review.js';
 import { observationKinds } from '../analysis/javascript.js';
 import { WieError } from '../model.js';
-import { makeReport } from '../reporting/report.js';
+import { makeExecutiveReport, makeReport } from '../reporting/report.js';
 import { EvidenceStore } from '../storage/evidence-store.js';
 import { failed, validate, type DesktopMethod, type Result, type Validated } from './contracts.js';
 import { draftResearch } from './handoff.js';
 import { DesktopJobs } from './jobs.js';
+import { localDiscoveries, localSearch } from './discovery.js';
 
 const pageSize = 25;
 const maxSchemaFields = 65_536;
@@ -41,10 +42,13 @@ export class DesktopService {
   #handoff?: { token: string; launch: string } | undefined;
   #report?: { token: string; markdown: string } | undefined;
   #comparison?: { key: string; snapshot: () => void; value: ReturnType<typeof compareSessions> } | undefined;
+  #names: Record<string, string>;
 
   constructor(root: string, private readonly repository: string) {
     this.#root = localOutsideRepository(root, repository);
     mkdirSync(this.#root, { recursive: true });
+    const names = join(this.#root, 'session-names.json');
+    this.#names = existsSync(names) ? JSON.parse(readFileSync(names, 'utf8')) as Record<string, string> : {};
     this.#database = localOutsideRepository(join(this.#root, 'evidence.sqlite'), repository);
     if (!existsSync(this.#database)) this.#open().close();
   }
@@ -77,8 +81,19 @@ export class DesktopService {
       filters: { ruleIds, states, observationKinds } }),
     sessions: ({ offset, query }: Validated<'sessions'>) => this.#read(store => {
       const rows = store.sessions(pageSize + 1, offset, query);
-      return { rows: rows.slice(0, pageSize), next: rows.length > pageSize ? offset + pageSize : null };
+      return { rows: rows.slice(0, pageSize).map(row => ({ ...row, name: this.#names[row.id] ?? '' })),
+        next: rows.length > pageSize ? offset + pageSize : null };
     }),
+    nameSession: ({ sessionId, name }: Validated<'nameSession'>) => {
+      this.#read(store => store.session(sessionId));
+      const next = { ...this.#names };
+      if (name) next[sessionId] = name; else delete next[sessionId];
+      const temporary = join(this.#root, 'session-names-' + randomUUID() + '.tmp');
+      writeFileSync(temporary, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
+      renameSync(temporary, join(this.#root, 'session-names.json'));
+      this.#names = next;
+      return { name };
+    },
     overview: ({ sessionId }: Validated<'overview'>) => this.#read(store => {
       const session = store.session(sessionId);
       const read = store.investigation();
@@ -86,6 +101,8 @@ export class DesktopService {
         javascript: { ...store.javascript.summary(sessionId), incomplete: store.javascript.incomplete(sessionId) },
         security: store.security.coverage(session) };
     }),
+    discoveries: ({ sessionId }: Validated<'discoveries'>) => this.#read(store => localDiscoveries(store, sessionId)),
+    globalSearch: (input: Validated<'globalSearch'>) => this.#read(store => localSearch(store, input)),
     job: (_: Validated<'job'>) => this.#jobs.current,
     capture: (input: Validated<'capture'>) => {
       this.#jobs.ensureIdle();
@@ -171,14 +188,14 @@ export class DesktopService {
         [row.kind, row.path, row.endpoint, row.detail].some(value => value?.toLowerCase().includes(search)));
       return { rows: all.slice(offset, offset + pageSize), next: all.length > offset + pageSize ? offset + pageSize : null, omitted };
     },
-    report: ({ sessionId, baseline }: Validated<'report'>) => this.#read(store => {
+    report: ({ sessionId, baseline, format }: Validated<'report'>) => this.#read(store => {
       this.#jobs.ensureIdle();
       const read = store.investigation();
       if ([sessionId, ...(baseline ? [baseline] : [])].some(id => read.records(id, 4001) > 4000 ||
           read.fieldRows({ sessionId: id }, maxSchemaFields + 1) > maxSchemaFields)) {
         throw new WieError('WORKLOAD_LIMIT', 'El informe supera el presupuesto local por sesión.');
       }
-      const markdown = makeReport(store, sessionId, 25, baseline);
+      const markdown = format === 'executive' ? makeExecutiveReport(store, sessionId, baseline) : makeReport(store, sessionId, 25, baseline);
       return this.#report = { token: randomUUID(), markdown };
     }),
     research: (input: Validated<'research'>) => {
@@ -198,6 +215,7 @@ export class DesktopService {
       if (content === undefined) throw new WieError('COPY_EXPIRED', 'Genera el contenido de nuevo antes de copiarlo.');
       return content;
     },
+    saveReport: ({ token }: Validated<'saveReport'>) => this.handlers.copy({ source: 'report', token }),
     database: (_: Validated<'database'>) => this.handlers.settings({}),
   };
 

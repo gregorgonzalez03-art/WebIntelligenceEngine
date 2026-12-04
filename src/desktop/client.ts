@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { join } from 'node:path';
 import { WieError } from '../model.js';
 import type { DesktopMethod, Input, Result } from './contracts.js';
 import type { DesktopService } from './service.js';
 
-type Value<M extends DesktopMethod> = M extends 'copy' ? null : ReturnType<DesktopService['handlers'][M]>;
+type Value<M extends DesktopMethod> = M extends 'copy' ? null : M extends 'saveReport' ? boolean : ReturnType<DesktopService['handlers'][M]>;
 export type DesktopAPI = { [M in DesktopMethod]: (input: Input<M>) => Promise<Result<Value<M>>> };
 
 type Request = { method: DesktopMethod; input: unknown } | { action: 'database'; path: string };
@@ -33,7 +35,7 @@ export class BackendClient {
       }
     });
     const unavailable: Result<never> = { ok: false,
-      error: { code: 'BACKEND_OFFLINE', message: 'El proceso local no está disponible. Comprueba Node 24.15+ y reinicia WIE.' } };
+      error: { code: 'BACKEND_OFFLINE', message: 'Comprueba que Node.js 24.15+ esté instalado en la ubicación estándar y reinicia WIE.' } };
     const ended = () => {
       this.#ready.resolve(unavailable);
       this.#exited.resolve();
@@ -42,6 +44,12 @@ export class BackendClient {
     };
     this.#child.once('error', ended);
     this.#child.once('exit', ended);
+  }
+
+  async ready() {
+    const ready = await Promise.race([this.#ready.promise, delay(10_000, undefined, { ref: false })]);
+    if (!ready) throw new WieError('BACKEND_TIMEOUT', 'El proceso local no respondió.');
+    if (!ready.ok) throw new WieError(ready.error.code, ready.error.message);
   }
 
   async request(request: Request) {
@@ -62,8 +70,24 @@ export class BackendClient {
   }
 
   async shutdown() {
+    if (this.#stopping) return;
     this.#stopping = true;
     if (this.#child.connected) this.#child.send({ action: 'shutdown' }, () => {});
-    await this.#exited.promise;
+    const ended = this.#exited.promise.then(() => true);
+    if (await Promise.race([ended, delay(8_000, false, { ref: false })])) return;
+    const pid = this.#child.pid;
+    if (process.platform === 'win32' && pid && this.#child.exitCode === null && this.#child.signalCode === null) {
+      const cleanup = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'),
+        ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      const finished = new Promise<void>(resolve => {
+        cleanup.once('error', () => resolve());
+        cleanup.once('exit', () => resolve());
+      });
+      await Promise.race([finished, delay(2_000, undefined, { ref: false })]);
+      cleanup.kill();
+    }
+    this.#child.kill();
+    if (this.#child.connected) this.#child.disconnect();
+    this.#child.unref();
   }
 }

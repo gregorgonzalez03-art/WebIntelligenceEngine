@@ -8,10 +8,13 @@ function operation<M extends DesktopMethod>(method: M): DesktopAPI[M] {
 
 const api: DesktopAPI = {
   settings: operation('settings'), sessions: operation('sessions'), overview: operation('overview'),
+  discoveries: operation('discoveries'), globalSearch: operation('globalSearch'),
+  nameSession: operation('nameSession'),
   capture: operation('capture'), stop: operation('stop'), job: operation('job'), prepare: operation('prepare'),
   recover: operation('recover'), network: operation('network'), schema: operation('schema'),
   javascript: operation('javascript'), security: operation('security'), evidence: operation('evidence'),
   comparison: operation('comparison'), report: operation('report'), research: operation('research'),
   handoff: operation('handoff'), database: operation('database'), copy: operation('copy'),
+  saveReport: operation('saveReport'),
 };
 contextBridge.exposeInMainWorld('wie', Object.freeze(api));

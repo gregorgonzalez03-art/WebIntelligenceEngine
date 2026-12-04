@@ -276,6 +276,7 @@ export class Investigation {
       ...(row.endpoint ? this.#projection.endpoint(row.endpoint) : {}), ...(row.path ? this.#projection.field(row.path) : {}),
       ...(row.variant ? { variantRef: this.#projection.ref('variant', row.variant) } : {}),
       ...(row.configuration !== undefined ? { configurationHint: row.configuration } : {}),
+      ...(row.types ? { types: row.types } : {}),
     }));
     return { summary: { beforeSessionId: before, afterSessionId: after, changes: combined.length + result.omitted,
       valueChangeScope: 'approved_scalar_witnesses' }, ...offsetPage(rows, limit, offset, rows.length > limit || result.omitted > 0),
@@ -374,7 +375,8 @@ export class Investigation {
       try {
         const change = this.compare(baseline!, id, Math.min(input.maxItems, 4), 0, true);
         add('changes', change.rows.map(row => ({ session: input.sessionIds.indexOf(id) + 1, kind: row.kind,
-          path: row.path, route: row.route, certainty: row.certainty, before: row.beforeEvidenceIds[0], after: row.afterEvidenceIds[0] })),
+          path: row.path, route: row.route, certainty: row.certainty, types: row.types,
+          before: row.beforeEvidenceIds[0], after: row.afterEvidenceIds[0] })),
         Boolean(change.hasMore));
       } catch (error) {
         if (!(error instanceof WieError) || error.code !== 'WORKLOAD_LIMIT') throw error;

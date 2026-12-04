@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, protocol, session, type IpcMainInvokeEvent } from 'electron';
@@ -16,6 +16,7 @@ const assets = new Map<string, [string, string]>([
   ['/renderer.js', ['renderer.js', 'text/javascript; charset=utf-8']],
   ['/elements.js', ['elements.js', 'text/javascript; charset=utf-8']],
   ['/workflows.js', ['workflows.js', 'text/javascript; charset=utf-8']],
+  ['/viewers.js', ['viewers.js', 'text/javascript; charset=utf-8']],
 ]);
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'wie', privileges: { standard: true, secure: true } }]);
@@ -29,6 +30,10 @@ export async function openDesktop(node: string, data?: string) {
   if (!isAbsolute(node)) throw new Error('Node path must be absolute.');
   await app.whenReady();
   const backend = new BackendClient(node, data ?? app.getPath('userData'), repository);
+  try {
+    await backend.ready();
+    await readFile(new URL('./ui/index.html', import.meta.url));
+  } catch (error) { await backend.shutdown(); throw error; }
   nativeTheme.themeSource = 'dark';
   Menu.setApplicationMenu(null);
   const isolated = session.fromPartition('wie-desktop');
@@ -50,7 +55,7 @@ export async function openDesktop(node: string, data?: string) {
     });
   });
   const window = new BrowserWindow({
-    title: 'WIE Desktop', width: 1440, height: 900, minWidth: 940, minHeight: 640, backgroundColor: '#10141c',
+    title: 'WIE Desktop', width: 1440, height: 900, minWidth: 940, minHeight: 640, backgroundColor: '#10141c', show: false,
     webPreferences: { preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)), session: isolated,
       contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false, devTools: false, spellcheck: false },
   });
@@ -74,6 +79,13 @@ export async function openDesktop(node: string, data?: string) {
           if (!choice.canceled && path) return await backend.request({ action: 'database', path });
         }
         const result = await backend.request({ method, input });
+        if (method === 'saveReport' && result.ok && typeof result.value === 'string') {
+          const choice = await dialog.showSaveDialog(window, { title: 'Guardar informe local', defaultPath: 'informe-wie.md',
+            filters: [{ name: 'Markdown', extensions: ['md'] }] });
+          if (choice.canceled || !choice.filePath) return { ok: true, value: false };
+          await writeFile(choice.filePath, result.value, { encoding: 'utf8', flag: 'w' });
+          return { ok: true, value: true };
+        }
         if (method === 'copy' && result.ok && typeof result.value === 'string') {
           clipboard.writeText(result.value);
           return { ok: true, value: null };
@@ -83,13 +95,17 @@ export async function openDesktop(node: string, data?: string) {
     });
   }
   let quitting = false;
+  let draining = false;
   app.on('before-quit', event => {
     if (quitting) return;
     event.preventDefault();
+    if (draining) return;
+    draining = true;
     void backend.shutdown().finally(() => { quitting = true; app.quit(); });
   });
   app.on('window-all-closed', () => app.quit());
   try { await window.loadURL(documentUrl); }
-  catch (error) { app.quit(); throw error; }
+  catch (error) { await backend.shutdown(); throw error; }
+  window.show();
   return window;
 }

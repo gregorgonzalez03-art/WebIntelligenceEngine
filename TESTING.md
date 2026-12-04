@@ -62,3 +62,28 @@ Mediciones del smoke en Windows con Electron 45.6.0 y Node.js 24.15.0 el 3 de di
 | Ayuda de la CLI existente | Correcta |
 
 El smoke usa tráfico loopback y la verificación de Codex se limita a la configuración local. La medición del brief usa bytes serializados. La auditoría de npm detectó el aviso GHSA-37g9-w4hg-h9qr en la dependencia preexistente `ws@8.22.1` del servidor del laboratorio.
+# Hito 6B · Windows x64
+
+Comandos de verificación de la aplicación y la distribución.
+
+- `npm.cmd run desktop:build`
+- `npm.cmd run desktop -- --smoke` mostró `WINDOW_VISIBLE` y terminó con código 0.
+- La prueba A/B compiló `window.ts` y `client.ts` de `5676dc7` y usó un perfil temporal. Cambió únicamente `windowsHide` en el proceso Electron. Con ocultamiento, Electron informó `isVisible() = false` y PowerShell devolvió `MainWindowHandle = 0`. Sin ocultamiento, Electron informó `isVisible() = true` y PowerShell devolvió un identificador de ventana distinto de cero. El diagnóstico cerró ambos procesos con código 0.
+- `npm.cmd run desktop:package` produjo `dist/WIE-0.1.0-win-x64-portable`.
+- `node lab/windows-package-smoke.mjs` copió la distribución fuera del repositorio y comprobó ventana visible, SQLite disponible, salida 0 y lanzamiento del Chromium incluido con sandbox.
+- `npm.cmd audit --omit=dev --json` y `npm.cmd audit --json` devolvieron cero avisos. El lockfile fija `ws@8.23.0`.
+- `npm.cmd run typecheck` terminó con código 0.
+- `npm.cmd test` completó 31 de 31, incluidas las tres integraciones Chromium. Las pruebas cubren el aislamiento de búsqueda, los testigos de descubrimiento, la persistencia de nombres, el token de informe, el agotamiento de MCP y la reserva de verificación. El fixture de MCP valida el cambio de tipo de `config.tier` de número a cadena sin exponer el valor.
+- `npm.cmd run desktop:smoke` completó dos capturas de 22 y 21 registros, con análisis de 75 y 36 ms. Verificó el límite del árbol JSON, las 160 líneas del visor, el texto inerte y la cancelación de otra captura. El brief de 2.993 bytes tomó 73 ms. Se omite la ejecución de Codex.
+
+## Medición sintética
+
+`node dist/lab/benchmark-desktop.js` usa dos sesiones de igual tamaño, con JavaScript repetido y variantes JSON. La búsqueda de red es la mediana de 21 consultas. La búsqueda de esquema y las operaciones posteriores se midieron una vez por tamaño. RSS indica la memoria residente del proceso al final de cada tamaño en una misma ejecución. La comparación mide la operación local del escritorio.
+
+| Registros totales | Red mediana ms | Esquema ms | Preparación ms | Lotes | Comparación ms | Brief ms / bytes | SQLite bytes | RSS MiB |
+| ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: |
+| 1.000 | 6,19 | 9,11 | 949 | 16 | 84,10, primera página de 25 | 23,19 / 2.824 | 2.162.688 | 167 |
+| 5.000 | 7,84 | 55,83 | 4.901 | 80 | 4,68, límite de carga | 36,83 / 2.939 | 10.080.256 | 107 |
+| 10.000 | 9,42 | 85,04, dos sesiones limitadas | 8.732 | 158 | 4,22, límite de carga | 6,97 / 527 | 19.992.576 | 113 |
+
+La preparación terminó en los tres tamaños. El brief marcó cobertura de seguridad parcial a 1.000 y 5.000 registros, límite de sesión a 10.000 y límite de comparación en los tres tamaños. Los tiempos de rechazo corresponden a la comprobación de carga. El benchmark no mide latencia visual ni admite extrapolaciones a otros conjuntos.

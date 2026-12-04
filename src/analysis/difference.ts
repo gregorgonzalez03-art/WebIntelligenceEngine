@@ -15,6 +15,7 @@ interface Difference {
   before: string[];
   after: string[];
   detail?: string;
+  types?: { before: DataType[]; after: DataType[] };
 }
 
 interface Sample {
@@ -176,6 +177,7 @@ export function compareSessions(store: EvidenceStore, beforeId: string, afterId:
         if (unequal(earlier.types, later.types)) {
           emit({ ...base, kind: 'data_type_changed', certainty: stable ? 'observed' : 'coverage_uncertain',
             before: witnesses(earlier.types, later.types), after: witnesses(later.types, earlier.types),
+            types: { before: [...earlier.types.keys()].sort(), after: [...later.types.keys()].sort() },
             detail: [...earlier.types.keys()].sort().join('/') + ' → ' + [...later.types.keys()].sort().join('/') });
         }
         if (!earlier.limited && !later.limited && earlier.values.size && later.values.size && unequal(earlier.values, later.values)) {

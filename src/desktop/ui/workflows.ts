@@ -2,7 +2,13 @@ import type { DesktopAPI } from '../client.js';
 import type { Input } from '../contracts.js';
 import type { Job } from '../jobs.js';
 import type { Disclosure, ReviewSelection } from '../../mcp/review.js';
-import { button, code, disclosure, element, formatted, input, json, label, muted, panel, tag } from './elements.js';
+import { button, code, disclosure, element, formatted, input, json, label, muted, panel, select, tag } from './elements.js';
+
+const presets = {
+  rápida: ['5', '2500', '32', '24576'],
+  equilibrada: ['12', '3100', '64', '49152'],
+  profunda: ['24', '3300', '128', '98304'],
+} as const;
 
 export type Research = Extract<Awaited<ReturnType<DesktopAPI['research']>>, { ok: true }>['value'];
 export interface WorkflowState {
@@ -72,8 +78,12 @@ const phases: Record<Job['phase'], string> = {
 };
 
 export function jobContents(api: DesktopAPI, job: Job, actions: WorkflowActions) {
+  const captureMs = job.capture?.ended_at ? Date.parse(job.capture.ended_at) - Date.parse(job.capture.started_at) : undefined;
   const details = [job.capture ? formatted.format(job.capture.evidence_count) + ' registros' : '',
-    job.batches ? job.batches + ' lotes' : '', job.elapsedMs ? formatted.format(job.elapsedMs) + ' ms' : '', job.reason ?? ''].filter(Boolean);
+    job.batches ? job.batches + ' lotes' : '',
+    captureMs !== undefined ? 'Captura ' + formatted.format(captureMs) + ' ms' : '',
+    job.analysisMs !== undefined ? 'Análisis ' + formatted.format(job.analysisMs) + ' ms' : '',
+    job.reason ?? ''].filter(Boolean);
   const bar = element('div', 'row', tag(phases[job.phase], ['limited', 'cancelled', 'failed'].includes(job.phase)), details.join(' · '));
   if (job.phase === 'opening' || job.phase === 'recording') {
     bar.append(button('Finalizar captura', () => actions.run(async () => actions.job(await value(api.stop({ jobId: job.id, cancel: false }))))));
@@ -95,7 +105,9 @@ export function selectionLabel(item: Disclosure) {
 
 export function researchControls(api: DesktopAPI, actions: WorkflowActions, state: WorkflowState,
     rerender: () => void, openReference: (sessionId: string, evidenceId: string) => void) {
-  const objective = input('Describe la pregunta que quieres investigar', state.objective);
+  const objective = element('textarea');
+  objective.placeholder = 'Describe la pregunta que quieres investigar';
+  objective.value = state.objective;
   objective.id = 'research-objective';
   objective.maxLength = 1000;
   objective.addEventListener('input', () => { state.objective = objective.value; invalidate(); });
@@ -177,7 +189,10 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
     controls.append(authorize);
     output.append(panel('Revisión del envío', muted(result.briefBytes + ' bytes · ' + result.elapsedMs + ' ms de preparación local'),
       muted('En el brief, esquema muestra completos y parciales. JS muestra total, pendientes e incompletos. Seguridad muestra total, pendientes y cobertura incompleta. Los grupos usan posiciones de sesión desde 1.'),
-      json(result.brief),
+      ...result.brief.groups.map(group => disclosure(group.section, json(group.data))),
+      muted('Brechas: ' + (result.brief.missing.join(', ') || 'ninguna registrada') +
+        ' · Secciones limitadas: ' + (result.brief.budget.limitedSections.join(', ') || 'ninguna')),
+      disclosure('Brief completo (JSON)', json(result.brief)),
       disclosure('Campos adicionales autorizables para MCP', result.disclosures.length ? json(result.disclosures) : muted('Sin divulgaciones adicionales.')),
       disclosure('Configuración y texto de la invocación', element('pre', '', result.commands.config + '\n\n' + result.commands.prompt)),
       element('div', 'checks', element('label', '', check, 'Revisé el alcance, el objetivo y la divulgación de esta investigación.')),
@@ -186,12 +201,27 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
   show();
   return element('div', 'stack', panel('Alcance de la investigación', muted('Agrega sesiones desde Sesiones o desde el selector superior. La primera sirve de base para las comparaciones. Se preparan las sesiones finalizadas.'),
     ...(scoped.length ? scoped : [muted('No hay sesiones autorizadas.')]), prepare),
-  panel('Objetivo y presupuesto', muted('La preparación es local. Ejecutar la invocación en Codex usa tu cuenta y cuota de IA. Los permisos del agente anfitrión se configuran por separado.'),
+  panel('Objetivo y presupuesto', muted('Los presupuestos internos limitan los datos y consultas de WIE. El consumo de tokens de OpenAI depende de la ejecución en Codex.'),
     element('div', 'form-row', label('Objetivo', objective, true)),
-    element('div', 'form-row', label('Grupos (1–24)', budget('maxItems')), label('Brief (2304–3300 bytes)', budget('maxBytes')),
-      label('Unidades MCP (16–192)', budget('units')), label('Salida MCP (8192–262144 bytes)', budget('bytes'))), view),
+    label('Preajuste', presetControl()),
+    disclosure('Presupuestos avanzados', element('div', 'form-row', label('Grupos (1–24)', budget('maxItems')), label('Brief (2304–3300 bytes)', budget('maxBytes')),
+      label('Unidades MCP (16–192)', budget('units')), label('Salida MCP (8192–262144 bytes)', budget('bytes')))), view),
   panel('Divulgaciones seleccionadas', ...(transfer.length ? transfer : [muted('Selecciona nombres o escalares elegibles en el detalle de una evidencia autorizada.')])),
   output);
+
+  function presetControl() {
+    const current = Object.entries(presets).find(([, values]) =>
+      values.join('/') === [state.maxItems, state.maxBytes, state.units, state.bytes].join('/'))?.[0] ?? '';
+    const control = select([['', 'Personalizado'], ['rápida', 'Rápida'], ['equilibrada', 'Equilibrada'], ['profunda', 'Profunda']], current);
+    control.addEventListener('change', () => {
+      const preset = presets[control.value as keyof typeof presets];
+      if (!preset) return;
+      [state.maxItems, state.maxBytes, state.units, state.bytes] = preset;
+      invalidate();
+      rerender();
+    });
+    return control;
+  }
 }
 
 export async function value<T>(result: Promise<{ ok: true; value: T } | { ok: false; error: { code: string; message: string } }>) {

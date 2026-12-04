@@ -254,8 +254,10 @@ test('MCP bounds comparisons, result bytes and cumulative work while preserving 
   assert.ok(limited.nextCursor && limited.items.length > 0 && limited.items.length < 25);
   const followup = await call(client, 'wie_schema', { sessionId: first, limit: 1, cursor: limited.nextCursor });
   assert.ok(limited.items.every(row => row.fieldRef !== followup.items[0]?.fieldRef));
-  for (let i = 0; i < 7; i++) await call(client, 'wie_compare', { beforeSessionId: first, afterSessionId: second, limit: 1 });
+  for (let i = 0; i < 6; i++) await call(client, 'wie_compare', { beforeSessionId: first, afterSessionId: second, limit: 1 });
   await call(client, 'wie_compare', { beforeSessionId: first, afterSessionId: second, limit: 1 }, 'QUERY_BUDGET');
+  const verification = await call(client, 'wie_evidence', { sessionId: first, evidenceId: jsonBefore });
+  assert.equal(verification.summary.evidenceId, jsonBefore);
 });
 
 test('MCP startup requires explicit scope, rejects old schemas and keeps startup errors minimized', () => {
