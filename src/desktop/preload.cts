@@ -13,8 +13,10 @@ const api: DesktopAPI = {
   capture: operation('capture'), stop: operation('stop'), job: operation('job'), prepare: operation('prepare'),
   recover: operation('recover'), network: operation('network'), schema: operation('schema'),
   javascript: operation('javascript'), security: operation('security'), evidence: operation('evidence'),
-  comparison: operation('comparison'), report: operation('report'), research: operation('research'),
+  jsonBranch: operation('jsonBranch'), sourceSegment: operation('sourceSegment'),
+  cancelAnalysis: operation('cancelAnalysis'), comparison: operation('comparison'), report: operation('report'), research: operation('research'),
   handoff: operation('handoff'), database: operation('database'), copy: operation('copy'),
-  saveReport: operation('saveReport'),
+  saveReport: operation('saveReport'), importReport: operation('importReport'),
+  aiReports: operation('aiReports'), aiReport: operation('aiReport'),
 };
 contextBridge.exposeInMainWorld('wie', Object.freeze(api));

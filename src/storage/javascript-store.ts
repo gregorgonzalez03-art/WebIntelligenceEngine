@@ -21,6 +21,7 @@ interface ObservationFilters {
   issueOffset?: number;
   issuesOnly?: boolean;
   focused?: boolean;
+  distinctSources?: boolean;
 }
 
 function checkedLimit(limit: number): number {
@@ -149,15 +150,21 @@ export class JavaScriptStore {
     const kind = "json_extract(o.value,'$.kind')";
     const focus = "CASE " + kind + " WHEN 'client_security' THEN 0 WHEN 'feature_flag' THEN 1 WHEN 'config_object' THEN 2" +
       " WHEN 'endpoint_literal' THEN 3 WHEN 'condition' THEN 4 WHEN 'data_flow' THEN 5 WHEN 'comparison' THEN 6 ELSE 7 END";
+    const representatives = filters.distinctSources ? [
+      'WITH representatives AS (SELECT s.input_hash,e.origin,min(e.seq) AS seq',
+      'FROM evidence e JOIN js_sources s ON s.evidence_id=e.id', where, 'GROUP BY s.input_hash,e.origin)',
+    ].join(' ') : '';
     const rows = filters.issuesOnly ? [] : this.db.prepare([
+      representatives,
       'SELECT e.id,e.url,s.source_index,s.revision,s.issues AS source_issues,i.issues AS input_issues,o.value AS observation',
       'FROM evidence e JOIN js_sources s ON s.evidence_id=e.id JOIN js_inputs i ON i.hash=s.input_hash',
+      filters.distinctSources ? 'JOIN representatives r ON r.seq=e.seq AND r.input_hash=i.hash' : '',
       'JOIN json_each(i.observations) o', where,
       "AND (? IS NULL OR instr(lower(json_extract(o.value,'$.label')),lower(?))>0)",
       "AND (? IS NULL OR " + kind + "=?)",
       filters.focused ? "AND " + focus + " < 7 ORDER BY " + focus + ",e.seq,s.source_index,o.key" :
         'ORDER BY e.seq,s.source_index,o.key', 'LIMIT ? OFFSET ?',
-    ].join(' ')).all(...args, filters.query ?? null, filters.query ?? null, filters.kind ?? null, filters.kind ?? null,
+    ].join(' ')).all(...(filters.distinctSources ? args : []), ...args, filters.query ?? null, filters.query ?? null, filters.kind ?? null, filters.kind ?? null,
       limit + 1, filters.offset ?? 0);
     const more = rows.length > limit;
     if (more) rows.pop();

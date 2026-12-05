@@ -14,6 +14,7 @@ import { transaction } from './migrate.js';
 interface FindingFilters {
   id?: string;
   rule?: SecurityRuleId;
+  rules?: readonly SecurityRuleId[];
   after?: string;
   limit?: number;
 }
@@ -136,11 +137,12 @@ export class SecurityStore {
     const rows = this.db.prepare([
       'SELECT f.id,f.rule_id FROM security_findings f WHERE f.session_id=?',
       filters.rule === undefined ? '' : 'AND f.rule_id=?',
+      filters.rules ? 'AND f.rule_id IN (' + filters.rules.map(() => '?').join(',') + ')' : '',
       selected ? 'AND EXISTS (SELECT 1 FROM security_witnesses w WHERE w.evidence_seq=? AND w.finding_id=f.id)' : '',
       after ? 'AND (f.priority,f.id)>(?,?)' : '',
       'ORDER BY f.priority,f.id LIMIT ?',
     ].join(' ')).all(session.id, ...(filters.rule === undefined ? [] : [filters.rule]),
-      ...(selected ? [Number(selected.seq)] : []), ...(after ? [Number(after.priority), String(after.id)] : []), limit + 1);
+      ...(filters.rules ?? []), ...(selected ? [Number(selected.seq)] : []), ...(after ? [Number(after.priority), String(after.id)] : []), limit + 1);
     const more = rows.length > limit;
     if (more) rows.pop();
     const evidence = this.db.prepare([

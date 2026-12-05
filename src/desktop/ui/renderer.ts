@@ -2,6 +2,7 @@ import type { DesktopAPI } from '../client.js';
 import type { Input } from '../contracts.js';
 import type { Job } from '../jobs.js';
 import type { Session } from '../../storage/evidence-store.js';
+import { externalReports } from './report-view.js';
 import { jsonViewer, sourceViewer } from './viewers.js';
 import { button, code, date, disclosure, element, formatted, input, json, label, muted, panel, select, table, tag } from './elements.js';
 import { activeJob, captureControls, jobContents, researchControls, selectionKey, selectionLabel, value, type WorkflowState } from './workflows.js';
@@ -143,13 +144,33 @@ const witness = (id: string, session = sessionId) => {
 const links = (ids: string[], session = sessionId) => element('div', 'links', ...ids.map(id => witness(id, session)));
 const amount = (value: number) => formatted.format(value);
 
-function showEvidence(session: string, id: string, line?: number) {
+function showEvidence(session: string, id: string, line?: number, sourceIndex?: number) {
   const sequence = ++detailId;
   detail.hidden = false;
   document.body.classList.add('with-detail');
   function chrome(...contents: Node[]) {
     const close = button('Cerrar', closeEvidence);
-    detail.replaceChildren(element('header', '', element('h2', '', 'Detalle de evidencia'), close), ...contents);
+    const maximize = button(document.body.classList.contains('detail-maximized') ? 'Restaurar' : 'Maximizar', () => {
+      maximize.textContent = document.body.classList.toggle('detail-maximized') ? 'Restaurar' : 'Maximizar';
+    });
+    const grip = element('div', 'detail-grip');
+    grip.tabIndex = 0;
+    grip.setAttribute('role', 'separator');
+    grip.setAttribute('aria-label', 'Ancho del detalle');
+    grip.setAttribute('aria-orientation', 'vertical');
+    const resize = (width: number) => document.body.style.setProperty('--detail-width',
+      Math.max(320, Math.min(window.innerWidth * 0.76, width)) + 'px');
+    grip.addEventListener('pointerdown', event => grip.setPointerCapture(event.pointerId));
+    grip.addEventListener('pointermove', event => {
+      if (grip.hasPointerCapture(event.pointerId)) resize(window.innerWidth - event.clientX);
+    });
+    grip.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      resize(detail.getBoundingClientRect().width + (event.key === 'ArrowLeft' ? 24 : -24));
+    });
+    detail.replaceChildren(grip, element('header', '', element('h2', '', 'Detalle de evidencia'),
+      element('div', 'row', maximize, close)), ...contents);
   }
   chrome(muted('Cargando evidencia…'));
   void value(api.evidence({ sessionId: session, evidenceId: id })).then(result => {
@@ -184,9 +205,11 @@ function showEvidence(session: string, id: string, line?: number) {
       ...(meta.parent_id ? [element('div', 'row', 'Evidencia relacionada', witness(meta.parent_id, session))] : []),
       disclosure('Metadatos y políticas observadas', json(meta))),
       panel('Texto sanitizado local', body === null ? muted('No hay cuerpo disponible.') :
-        (line !== undefined || /javascript|ecmascript/i.test(meta.mime ?? '')) ? sourceViewer(body, line) :
-        meta.mime?.toLowerCase().includes('json') && !result.bodyLimited ? jsonViewer(body) : element('pre', '', body),
-        result.bodyLimited && muted('Vista previa limitada a 32 KiB.')),
+        (line !== undefined || result.sourceKind === 'script') ?
+          sourceViewer(segment => api.sourceSegment({ sessionId: session, evidenceId: id, ...segment,
+            ...(sourceIndex === undefined ? {} : { sourceIndex }) }), line) :
+          result.jsonAvailable ? jsonViewer(branch => api.jsonBranch({ sessionId: session, evidenceId: id, ...branch })) :
+          element('div', '', element('pre', '', body), result.bodyLimited && muted('Vista previa limitada a 32 KiB.'))),
       disclosure('Campos indexados (' + fields.length + ')', table(fields, [['Ruta', row => code(row.path)],
         ['Tipos', row => row.types.join(', ')], ['Apariciones', row => row.occurrences]])),
       panel('Divulgación para IA', muted('Los elementos marcados se incluirán en la revisión del alcance. La autorización final se realiza en Investigación IA.'), checks));
@@ -198,18 +221,18 @@ function showEvidence(session: string, id: string, line?: number) {
 function closeEvidence() {
   detailId++;
   detail.hidden = true;
-  document.body.classList.remove('with-detail');
+  document.body.classList.remove('with-detail', 'detail-maximized');
 }
 
-let discoveryCategory: Input<'globalSearch'>['category'] = 'network';
-type SearchPosition = Pick<Input<'globalSearch'>, 'sessionIndex' | 'position'>;
+let discoveryCategory: Input<'globalSearch'>['category'] = 'all';
+type SearchPosition = Pick<Input<'globalSearch'>, 'sessionIndex' | 'position' | 'categoryIndex'>;
 let searchPosition: SearchPosition = {};
 const searchHistory: SearchPosition[] = [];
 
 async function globalSearch() {
   const q = queryInput('Texto, ruta, etiqueta o ID de regla');
-  const category = select([['network', 'Red'], ['schema', 'Rutas JSON'], ['javascript', 'JavaScript'],
-    ['security', 'Hallazgos por regla']], discoveryCategory);
+  const category = select([['all', 'Todas las categorías'], ['network', 'Red'], ['schema', 'Rutas JSON'], ['javascript', 'JavaScript'],
+    ['security', 'Seguridad'], ['discoveries', 'Descubrimientos']], discoveryCategory);
   const controls = toolbar([label('Categoría', category), label('Consulta', q, true)], () => {
     query = q.value.trim();
     discoveryCategory = category.value as typeof discoveryCategory;
@@ -230,26 +253,27 @@ async function globalSearch() {
     render();
   });
   forward.disabled = !data.next;
-  workspace.append(table(data.rows, [['Coincidencia', row => row.label], ['Contexto', row => row.context],
-    ['Sesión', row => row.sessionId.slice(0, 8)], ['Evidencia', row => witness(row.evidenceId, row.sessionId)]]),
+  workspace.append(table(data.rows, [['Categoría', row => ({ network: 'Red', schema: 'JSON', javascript: 'JavaScript', security: 'Seguridad', discoveries: 'Descubrimientos' })[row.category]],
+    ['Coincidencia', row => row.label], ['Contexto', row => row.context],
+    ['Sesión', row => row.sessionId.slice(0, 8)], ['Evidencia', row => links(row.evidenceIds, row.sessionId)]]),
   element('div', 'row pager', previous, forward));
-  if (data.limited.length) workspace.append(muted('Límite de carga en sesiones: ' + data.limited.join(', ')));
+  if (data.limited.length) workspace.append(muted('Algunas categorías tienen cobertura acotada en las sesiones  ' + data.limited.join(', ')));
   return workspace;
 }
 
 async function discoveries() {
   const id = sessionId;
-  const data = await value(api.discoveries({ sessionId: id }));
+  const data = await value(api.discoveries({ sessionId: id, ...(baseline && baseline !== id ? { baseline } : {}) }));
   return element('div', 'stack',
-    panel('Observaciones guardadas', muted('Muestra priorizada de hallazgos pasivos, estructura y referencias AST.'),
-      table(data.groups, [['Observación', row => row.title], ['Clasificación', row => row.classification],
+    panel('Observaciones guardadas', muted('Cambios de la comparación, cruces con tráfico y señales de configuración aparecen antes que los grupos de contexto.'),
+      table(data.groups, [['Observación', row => element('div', '', row.title, muted(row.relevance))], ['Clasificación', row => row.classification],
         ['Contexto', row => row.context], ['Confianza y límites', row => element('div', '', row.confidence, muted(row.limitation))],
-        ['Evidencias', row => links(row.evidenceIds, id)]])),
+        ['Evidencias', row => element('div', '', row.baselineIds ? links(row.baselineIds, baseline) : '', links(row.evidenceIds, id))]])),
     panel('Cobertura', muted('Captura ' + (data.coverage.capturePartial ? 'parcial' : 'sin brechas registradas') +
       ' · JSON parciales ' + data.coverage.schemaPartial + ' · AST pendientes ' + data.coverage.astPending +
       ' · AST parciales ' + data.coverage.astPartial + ' · Seguridad pendiente ' + data.coverage.securityPending +
       (data.coverage.securityPartial ? ' · Seguridad parcial' : '') +
-      (data.coverage.astWorkloadLimited || data.coverage.fieldsLimited ? ' · Límite de carga alcanzado' : ''))),
+      (data.coverage.astWorkloadLimited || data.coverage.fieldsLimited || data.coverage.summaryLimited ? ' · Resumen acotado' : ''))),
     panel('Cambios entre sesiones', button('Comparar sesión inicial y modificada', () => navigate('Comparación'))));
 }
 
@@ -306,9 +330,9 @@ function sessionName(id: string, name: string) {
   })));
 }
 
-let networkSort = 'sequence';
+let networkSort: NonNullable<Input<'network'>['sort']> = 'sequence';
 async function network() {
-  const data = await value(api.network({ sessionId, ...(cursor ? { after: Number(cursor) } : {}), ...(query ? { query } : {}),
+  const data = await value(api.network({ sessionId, sort: networkSort, ...(cursor ? { after: Number(cursor) } : {}), ...(query ? { query } : {}),
     ...(urlPrefix ? { url: urlPrefix } : {}), ...(field ? { field } : {}),
     ...(statusCode ? { status: Number(statusCode) } : {}),
     ...(filter ? { type: filter as Input<'network'>['type'] } : {}), ...(state ? { state: state as Input<'network'>['state'] } : {}) }));
@@ -319,13 +343,11 @@ async function network() {
   const type = select([['', 'Todos'], ['http', 'HTTP'], ['ws', 'WebSocket'], ['ws_frame', 'Trama WS']], filter);
   const bodyState = select([['', 'Todos'], ...stateOptions.map(item => [item, item] as const)], state);
   const order = select([['sequence', 'Secuencia'], ['size', 'Bytes descendentes'], ['status', 'Código HTTP']], networkSort);
-  const rows = [...data.rows];
-  if (networkSort === 'size') rows.sort((a, b) => b.body_bytes - a.body_bytes);
-  if (networkSort === 'status') rows.sort((a, b) => (a.status ?? 0) - (b.status ?? 0));
+  const rows = data.rows;
   return element('div', '', toolbar([label('Texto', q, true), label('Prefijo URL', prefix, true), label('Ruta JSON', path),
-    label('Tipo', type), label('Estado del cuerpo', bodyState), label('Código HTTP', status), label('Orden de la página', order)], () => {
+    label('Tipo', type), label('Estado del cuerpo', bodyState), label('Código HTTP', status), label('Orden', order)], () => {
     query = q.value.trim(); urlPrefix = prefix.value.trim(); field = path.value.trim(); filter = type.value; state = bodyState.value; statusCode = status.value;
-    networkSort = order.value;
+    networkSort = order.value as typeof networkSort;
   }), table(rows, [['Método', row => row.method ?? row.type], ['Estado', row => row.status ?? '—'],
     ['URL', row => button(row.url, () => showEvidence(row.session_id, row.id), 'link')],
     ['Cuerpo', row => tag(row.state, row.state !== 'captured')], ['Tipo MIME', row => row.mime ?? '—'],
@@ -357,9 +379,8 @@ async function javascript() {
   issues ? table(data.issues, [['Evidencia', row => witness(row.evidenceId)], ['Códigos', row => row.codes.join(', ')],
     ['Observaciones omitidas', row => row.omittedObservations ?? 'Sin determinar']]) :
     table(data.observations, [['Tipo', row => row.kind], ['Etiqueta', row => code(row.label)],
-      ['Ubicación', row => row.sourceIndex === null ?
-        button(row.line + ':' + row.column, () => showEvidence(sessionId, row.evidenceId, row.line), 'link') :
-        row.line + ':' + row.column + ' · fuente ' + row.sourceIndex],
+      ['Ubicación', row => button(row.line + ':' + row.column + (row.sourceIndex === null ? '' : ' · fuente ' + row.sourceIndex),
+        () => showEvidence(sessionId, row.evidenceId, row.line, row.sourceIndex ?? undefined), 'link')],
       ['Criterio', row => row.confidence === 'naming_heuristic' ? 'Heurística de nombre' : 'Observación AST'],
       ['Evidencia', row => witness(row.evidenceId)], ['Correlaciones', row => element('div', 'links', ...row.links.map(item =>
         element('div', '', item.kind + ' · ' + (item.confidence === 'heuristic' ? 'Heurística' : 'Directa'), witness(item.evidenceId))))]]),
@@ -401,6 +422,10 @@ async function comparison() {
   } catch (error) { return element('div', '', search, element('p', 'error', error instanceof Error ? error.message : 'No se pudo comparar.')); }
 }
 
+function cancelAnalysis() {
+  return button('Cancelar análisis', () => run(async () => { await value(api.cancelAnalysis({})); }));
+}
+
 function reports(id: string) {
   const output = element('div');
   const base = input('UUID opcional', baseline);
@@ -408,7 +433,7 @@ function reports(id: string) {
   return element('div', '', panel('Informe local en Markdown', label('Sesión base para comparar', base), label('Formato', format),
     muted('Incluye referencias de evidencia y brechas de cobertura. Revisa el contenido local antes de compartirlo.'),
     button('Generar informe', () => run(async () => {
-      output.replaceChildren(muted('Generando informe…'));
+      output.replaceChildren(muted('Generando informe…'), cancelAnalysis());
       try {
         const report = await value(api.report({ sessionId: id, format: format.value === 'executive' ? 'executive' : 'technical',
           ...(base.value.trim() ? { baseline: base.value.trim() } : {}) }));
@@ -418,7 +443,7 @@ function reports(id: string) {
           if (await value(api.saveReport({ token: report.token }))) message('Informe guardado.');
         })), element('pre', '', report.markdown)));
       } catch (error) { output.replaceChildren(); throw error; }
-    }), 'primary')), output);
+    }), 'primary')), output, externalReports(api, run));
 }
 
 async function settings() {
@@ -459,6 +484,7 @@ function render() {
   const sequence = ++viewId;
   main.setAttribute('aria-busy', 'true');
   main.replaceChildren(muted('Cargando…'));
+  if (current === 'Comparación' && baseline) main.append(cancelAnalysis());
   void view().then(content => {
     if (sequence === viewId) main.replaceChildren(content);
   }).catch(error => {

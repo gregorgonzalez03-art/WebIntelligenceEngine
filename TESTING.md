@@ -87,3 +87,40 @@ Comandos de verificación de la aplicación y la distribución.
 | 10.000 | 9,42 | 85,04, dos sesiones limitadas | 8.732 | 158 | 4,22, límite de carga | 6,97 / 527 | 19.992.576 | 113 |
 
 La preparación terminó en los tres tamaños. El brief marcó cobertura de seguridad parcial a 1.000 y 5.000 registros, límite de sesión a 10.000 y límite de comparación en los tres tamaños. Los tiempos de rechazo corresponden a la comprobación de carga. El benchmark no mide latencia visual ni admite extrapolaciones a otros conjuntos.
+
+## 6B final · Windows x64
+
+Se ejecutó la regresión con Node.js 24.15.0 y el Chromium fijado. Pasaron 35 de 35 pruebas, incluidas las tres integraciones Chromium, las migraciones y el MCP stdio. La suite enfocada de escritorio y MCP pasó 11 de 11. Tras endurecer la exportación externa frente a retornos de carro aislados y validar el campo de modelo, pasó la prueba dirigida de visores e importación. `npm.cmd run typecheck` pasó con el código final.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Regresión | `npm.cmd test` | 35/35, 61,9 s |
+| Regresión enfocada | `node --test dist/tests/phase06-final.test.js dist/tests/phase05.test.js dist/tests/phase06.test.js` | 11/11 |
+| Redacción, visores e informe tras el endurecimiento final | `node --test --test-name-pattern 'lazy JSON' dist/tests/phase06-final.test.js` | 1/1 |
+| Arranque normal de Windows | `npm.cmd run desktop -- --smoke` | Ventana visible, Node 24.15.0, salida 0 |
+| Escritorio, Chromium y traspaso manual | `npm.cmd run desktop:smoke -- --verify-codex` | Capturas de 21 y 20 registros, 78 y 55 ms de análisis, cancelación correcta, brief de 2997 bytes en 135 ms. La comprobación de Codex fue solo `mcp get` |
+| Portable fuera del repositorio | `node lab/windows-package-smoke.mjs dist/WIE-0.1.0-win-x64-portable-6b-release` | Ventana visible, Node incluido 24.15.0 comprobado por ruta del proceso con PATH acotado, SQLite listo, salida 0 y Chromium con sandbox |
+| Instalación Windows x64 | `node lab/windows-package-smoke.mjs --installer dist/WIE-0.1.0-win-x64-setup-6b-release.exe` | Salida 0. Instalación por usuario en carpeta temporal, arranque, reinstalación de la misma versión, desinstalación y conservación byte a byte de SQLite. El Node incluido se verificó por su ruta real. |
+| Prueba sintética de aislamiento | `node lab/codex-isolation-smoke.mjs (Get-Command codex.exe).Source` | CLI 0.174.0, código 1. El backend sin elevación rechazó el perfil de lectura restringida |
+
+Los fixtures de volumen verifican transiciones de número a cadena y referencias correctas al inicio, centro y final de la carga. Los tests recorren páginas completas, verifican altas y bajas dentro de la muestra y verifican el ámbito del historial y de la proyección de evidencia. Las pruebas GUI verifican contenido sintético inerte. El guardado de informes externos reutiliza el diálogo nativo de los informes locales.
+
+El portable ocupa 965.802.075 bytes y el instalador ocupa 404.914.738 bytes. SHA-256 del instalador `77e799b403caa8ddc9f5887d5dfd3672622d601b9890dc8eb14d0da50bd70adc`. Los comandos de compilación y las ubicaciones de artefactos están en README.md. La verificación de Codex empleó ayuda, configuración temporal, el comando de consulta de MCP y un perfil con archivos sintéticos. No se ejecutaron modelos.
+
+### Rendimiento medido
+
+`node dist/lab/benchmark-desktop.js`, en Windows x64 con Node.js 24.15.0. Los registros son la suma de dos sesiones sintéticas. La búsqueda de red usa la mediana de 21 consultas y la unificada la mediana de 11. La prueba unificada exige coincidencias en red, JSON y AST. La comparación mide el cálculo inicial y el recorrido de todas las páginas. Cada tamaño devolvió 276 diferencias en el recorrido, incluidas transiciones de número a cadena con los IDs plantados al inicio, centro y final. La preparación terminó en los tres tamaños. El informe y el brief son resúmenes acotados y el brief marcó cobertura parcial de seguridad en los tres casos. RSS indica memoria residente al final del tamaño y SQLite excluye archivos temporales. Los fixtures difieren de la medición histórica y las cifras no son una comparación directa.
+
+| Registros | Red ms | Unificada ms | Preparación ms / lotes | Comparación inicial + paginación ms | Páginas | Informe ms / bytes | Brief ms / bytes | SQLite bytes | RSS MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.000 | 5,93 | 39,47 | 968 / 16 | 66,94 + 64,91 | 12 | 70,69 / 21.903 | 61,35 / 2.818 | 2.387.968 | 176 |
+| 5.000 | 6,94 | 285,17 | 4.963 / 80 | 351,94 + 391,62 | 12 | 508,90 / 21.931 | 357,62 / 2.826 | 11.288.576 | 189 |
+| 10.000 | 8,11 | 821,56 | 10.754 / 158 | 915,73 + 885,01 | 12 | 1.242,46 / 22.001 | 938,67 / 2.828 | 22.511.616 | 197 |
+
+Un cliente stdio determinista realizó dos llamadas por tamaño (`wie_brief` y la primera página de `wie_compare`). Se midió el tamaño de las respuestas MCP serializadas. El preajuste de verificación usó 128 unidades y 98.304 bytes. Quedaron 100 unidades totales, incluidas 8 reservadas para verificación, en los tres tamaños.
+
+| Registros | Tiempo de dos llamadas, ms | Bytes devueltos | Bytes restantes |
+| ---: | ---: | ---: | ---: |
+| 1.000 | 134,20 | 14.602 | 83.702 |
+| 5.000 | 764,07 | 14.618 | 83.686 |
+| 10.000 | 2.352,76 | 14.622 | 83.682 |

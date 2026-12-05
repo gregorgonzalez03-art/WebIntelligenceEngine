@@ -13,8 +13,10 @@ const text = z.string().trim().min(1).max(512);
 const session = { sessionId: identifier };
 const offset = { offset: z.number().int().min(0).max(100_000).default(0) };
 const pair = { ...session, baseline: identifier };
+export const searchCategories = ['network', 'schema', 'javascript', 'security', 'discoveries'] as const;
 const request = {
   ...briefShape,
+  preset: z.enum(['quick', 'balanced', 'deep', 'custom']).default('custom'),
   objective: z.string().trim().min(1).max(1000).refine(value =>
     !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll('\n', '')) && value.split('\n').every(line => cleanScriptLiteral(line) === line)),
   queryUnits: z.number().int().min(16).max(connectionLimits.queryUnits).default(64),
@@ -27,9 +29,10 @@ export const desktopSchemas = {
   sessions: z.strictObject({ ...offset, query: text.optional() }),
   overview: z.strictObject(session),
   nameSession: z.strictObject({ ...session, name: z.string().trim().max(80).refine(name => !/[\p{Cc}\p{Cf}]/u.test(name)) }),
-  discoveries: z.strictObject(session),
+  discoveries: z.strictObject({ ...session, baseline: identifier.optional() }),
   globalSearch: z.strictObject({ sessionIds: briefShape.sessionIds, query: text,
-    category: z.enum(['network', 'schema', 'javascript', 'security']),
+    category: z.enum(['all', ...searchCategories]),
+    categoryIndex: z.number().int().min(0).max(searchCategories.length - 1).default(0),
     sessionIndex: z.number().int().min(0).max(7).default(0),
     position: z.union([z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), z.string().regex(/^[0-9a-f]{64}$/)]).optional() }),
   capture: z.strictObject({
@@ -46,10 +49,11 @@ export const desktopSchemas = {
     return { ...input, budgets: captureBudgets(input.budgets) };
   }),
   job: empty,
+  cancelAnalysis: empty,
   stop: z.strictObject({ jobId: identifier, cancel: z.boolean() }),
   prepare: z.strictObject({ sessionIds: briefShape.sessionIds, batches, skipIncomplete: z.boolean().default(false) }),
   recover: z.strictObject(session),
-  network: z.strictObject({ ...session, query: text.optional(), url: text.optional(), field: text.optional(),
+  network: z.strictObject({ ...session, sort: z.enum(['sequence', 'size', 'status']).default('sequence'), query: text.optional(), url: text.optional(), field: text.optional(),
     type: z.enum(evidenceTypes).optional(), state: z.enum(states).optional(), status: z.number().int().min(100).max(599).optional(),
     after: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }),
   schema: z.strictObject({ ...session, ...offset, query: text.optional(), evidenceId: identifier.optional() }),
@@ -58,10 +62,23 @@ export const desktopSchemas = {
   security: z.strictObject({ ...session, rule: z.enum(ruleIds).optional(), evidenceId: identifier.optional(),
     after: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
   evidence: z.strictObject({ ...session, evidenceId: identifier }),
-  comparison: z.strictObject({ ...pair, ...offset, query: text.optional() }),
+  jsonBranch: z.strictObject({ ...session, evidenceId: identifier,
+    branch: z.array(z.number().int().min(0).max(maxBodyLimit)).max(48).default([]),
+    offset: z.number().int().min(0).max(maxBodyLimit).default(0), query: text.optional() }),
+  sourceSegment: z.strictObject({ ...session, evidenceId: identifier,
+    sourceIndex: z.number().int().min(0).max(255).optional(),
+    line: z.number().int().min(1).max(maxBodyLimit).optional(),
+    position: z.number().int().min(0).max(maxBodyLimit).optional(), query: text.optional() }),
+  comparison: z.strictObject({ ...pair, offset: z.number().int().min(0).max(2_000_000).default(0), query: text.optional() }),
   report: z.strictObject({ ...session, baseline: identifier.optional(), format: z.enum(['technical', 'executive']).default('technical') }),
   research: z.strictObject(request),
   handoff: z.strictObject({ reviewId: identifier, approved: z.literal(true) }),
+  importReport: z.strictObject({ token: identifier, approved: z.literal(true),
+    status: z.enum(['completed', 'cancelled']).default('completed'),
+    durationSeconds: z.number().int().min(0).max(86_400).optional(),
+    model: z.string().trim().regex(/^[a-zA-Z0-9_.-]{1,80}$/).refine(value => cleanScriptLiteral(value) === value).optional() }),
+  aiReports: z.strictObject(offset),
+  aiReport: z.strictObject({ id: identifier }),
   settings: empty,
   database: empty,
   copy: z.strictObject({ source: z.enum(['report', 'handoff']), token: identifier }),

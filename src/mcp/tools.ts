@@ -11,7 +11,7 @@ import { briefShape, connectionLimits } from './brief.js';
 
 const maxResultBytes = 8192;
 const maxOffset = 2000;
-const maxComparisonOffset = 400;
+const maxComparisonOffset = 100_000;
 const ref = z.string().regex(/^[0-9a-f]{32}$/);
 const session = { sessionId: identifier.describe('Permitted capture session UUID.') };
 const evidence = { evidenceId: identifier.optional() };

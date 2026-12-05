@@ -1,11 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { compareSessions } from '../analysis/difference.js';
+import { compareSessions, type Difference } from '../analysis/difference.js';
 import { captureBudgets } from '../capture/budgets.js';
 import { checkpointedDatabase } from '../mcp/config.js';
 import { ruleIds, states } from '../mcp/projection.js';
 import { reviewCandidates } from '../mcp/review.js';
+import { javascriptKind } from '../analysis/javascript-media.js';
 import { observationKinds } from '../analysis/javascript.js';
 import { WieError } from '../model.js';
 import { makeExecutiveReport, makeReport } from '../reporting/report.js';
@@ -13,6 +14,8 @@ import { EvidenceStore } from '../storage/evidence-store.js';
 import { failed, validate, type DesktopMethod, type Result, type Validated } from './contracts.js';
 import { draftResearch } from './handoff.js';
 import { DesktopJobs } from './jobs.js';
+import { ExternalReports, safeExternalExport } from './external-reports.js';
+import { jsonBranch, sourceSegment } from './evidence-view.js';
 import { localDiscoveries, localSearch } from './discovery.js';
 
 const pageSize = 25;
@@ -38,8 +41,9 @@ export class DesktopService {
   readonly #root: string;
   readonly #jobs = new DesktopJobs();
   #database: string;
+  readonly #reports: ExternalReports;
   #draft?: ReturnType<typeof draftResearch> | undefined;
-  #handoff?: { token: string; launch: string } | undefined;
+  #handoff?: { token: string; launch: string; authorizedAt: string } | undefined;
   #report?: { token: string; markdown: string } | undefined;
   #comparison?: { key: string; snapshot: () => void; value: ReturnType<typeof compareSessions> } | undefined;
   #names: Record<string, string>;
@@ -47,6 +51,7 @@ export class DesktopService {
   constructor(root: string, private readonly repository: string) {
     this.#root = localOutsideRepository(root, repository);
     mkdirSync(this.#root, { recursive: true });
+    this.#reports = new ExternalReports(join(this.#root, 'investigation-reports.sqlite'));
     const names = join(this.#root, 'session-names.json');
     this.#names = existsSync(names) ? JSON.parse(readFileSync(names, 'utf8')) as Record<string, string> : {};
     this.#database = localOutsideRepository(join(this.#root, 'evidence.sqlite'), repository);
@@ -73,6 +78,31 @@ export class DesktopService {
     this.#invalidate();
     return this.handlers.settings({});
   }
+
+  #reportScope() { return createHash('sha256').update(this.#database).digest('hex'); }
+
+  importReport(raw: unknown, markdown: string) {
+    const input = validate('importReport', raw);
+    const draft = this.#draft;
+    const approval = this.#handoff;
+    if (!draft || !approval || approval.token !== input.token) {
+      throw new WieError('REVIEW_EXPIRED', 'Autoriza la revisión de esta investigación antes de importar el informe.');
+    }
+    const { brief, limits, briefBytes } = draft.preview;
+    return this.#reports.save(this.#reportScope(), {
+      sessionIds: draft.request.sessionIds, objective: draft.request.objective, preset: draft.request.preset,
+      authorizedAt: approval.authorizedAt, status: input.status, model: input.model ?? null, durationSeconds: input.durationSeconds ?? null,
+      usage: null, limits: { ...limits, briefBytes },
+      coverage: { missing: brief.missing, limitedSections: brief.budget.limitedSections },
+    }, markdown);
+  }
+
+  analysisTarget() {
+    this.#jobs.ensureIdle();
+    return { root: this.#root, repository: this.repository, database: this.#database };
+  }
+
+  keepReport(report: { token: string; markdown: string }) { this.#report = report; }
 
   shutdown() { return this.#jobs.shutdown(); }
 
@@ -101,9 +131,10 @@ export class DesktopService {
         javascript: { ...store.javascript.summary(sessionId), incomplete: store.javascript.incomplete(sessionId) },
         security: store.security.coverage(session) };
     }),
-    discoveries: ({ sessionId }: Validated<'discoveries'>) => this.#read(store => localDiscoveries(store, sessionId)),
+    discoveries: ({ sessionId, baseline }: Validated<'discoveries'>) => this.#read(store => localDiscoveries(store, sessionId, baseline)),
     globalSearch: (input: Validated<'globalSearch'>) => this.#read(store => localSearch(store, input)),
     job: (_: Validated<'job'>) => this.#jobs.current,
+    cancelAnalysis: (_: Validated<'cancelAnalysis'>) => false as boolean,
     capture: (input: Validated<'capture'>) => {
       this.#jobs.ensureIdle();
       this.#invalidate();
@@ -125,8 +156,8 @@ export class DesktopService {
     },
     network: (input: Validated<'network'>) => this.#read(store => {
       store.session(input.sessionId);
-      const { sessionId, query, url, field, type, state, status, after } = input;
-      return store.searchPage({ sessionId, limit: pageSize, ...(query ? { query } : {}), ...(url ? { url } : {}),
+      const { sessionId, query, url, field, type, state, status, after, sort } = input;
+      return store.searchPage({ sessionId, sort, limit: pageSize, ...(query ? { query } : {}), ...(url ? { url } : {}),
         ...(field ? { field } : {}), ...(type ? { type } : {}), ...(state ? { state } : {}),
         ...(status ? { status } : {}), ...(after ? { after } : {}) });
     }),
@@ -158,13 +189,20 @@ export class DesktopService {
       const meta = findEvidence(store, sessionId, evidenceId);
       const body = store.investigation().bodyPreview(sessionId, evidenceId, bodyPreviewBytes);
       const fields = store.fieldDetails(evidenceId).map(({ values: _values, ...field }) => field);
-      return { meta, body, bodyLimited: body !== null && meta.body_bytes > bodyPreviewBytes, fields,
+      return { meta, body, sourceKind: javascriptKind({ url: meta.url, type: meta.type, mime: meta.mime ?? '', resource: meta.resource ?? '' }),
+        jsonAvailable: Boolean(meta.shape || fields.length || /json/i.test(meta.mime ?? '')), bodyLimited: body !== null && meta.body_bytes > bodyPreviewBytes, fields,
         eligible: reviewCandidates(store, sessionId, evidenceId) };
     }),
+    jsonBranch: (input: Validated<'jsonBranch'>) => this.#read(store => jsonBranch(store, input)),
+    sourceSegment: (input: Validated<'sourceSegment'>) => this.#read(store => sourceSegment(store, input)),
     comparison: ({ sessionId, baseline, offset, query }: Validated<'comparison'>) => {
       this.#jobs.ensureIdle();
       if (baseline === sessionId) throw new WieError('INVALID_ARGUMENTS', 'Selecciona dos sesiones diferentes.');
-      const key = baseline + '/' + sessionId;
+      const search = query?.toLowerCase();
+      const matches = (row: Difference) => !search ||
+        [row.kind, row.path, row.endpoint, row.detail].some(value => value?.toLowerCase().includes(search));
+      const from = Math.floor(offset / 250) * 250;
+      const key = JSON.stringify([baseline, sessionId, search, from]);
       let stored = this.#comparison;
       if (stored?.key === key) {
         try { stored.snapshot(); } catch { stored = undefined; }
@@ -173,29 +211,22 @@ export class DesktopService {
         const snapshot = checkpointedDatabase(this.#database);
         const store = new EvidenceStore(snapshot.uri, true);
         try {
-          const read = store.investigation();
-          if ([baseline, sessionId].some(id => read.records(id, 2049) > 2048 || read.fieldRows({ sessionId: id }, 16385) > 16384)) {
-            throw new WieError('WORKLOAD_LIMIT', 'La comparación admite 2048 evidencias y 16.384 campos por sesión.');
-          }
-          stored = { key, value: compareSessions(store, baseline, sessionId, 1000), snapshot: snapshot.verify };
+          const value = compareSessions(store, baseline, sessionId, 250, undefined, { offset: from, filter: matches });
+          stored = { key, value, snapshot: snapshot.verify };
           snapshot.verify();
           this.#comparison = stored;
         } finally { store.close(); }
       }
-      const { entries, coverage, omitted } = stored.value;
-      const search = query?.toLowerCase();
-      const all = [...entries, ...coverage].filter(row => !search ||
-        [row.kind, row.path, row.endpoint, row.detail].some(value => value?.toLowerCase().includes(search)));
-      return { rows: all.slice(offset, offset + pageSize), next: all.length > offset + pageSize ? offset + pageSize : null, omitted };
+      const { entries, coverage, matches: count, total } = stored.value;
+      const rows = offset < count ? entries.slice(offset - from, offset - from + pageSize) : [];
+      const extra = coverage.filter(matches);
+      if (rows.length < pageSize) rows.push(...extra.slice(Math.max(0, offset - count), Math.max(0, offset - count) + pageSize - rows.length));
+      return { rows, next: count + extra.length > offset + pageSize ? offset + pageSize : null, omitted: 0, total: total + coverage.length };
     },
     report: ({ sessionId, baseline, format }: Validated<'report'>) => this.#read(store => {
       this.#jobs.ensureIdle();
-      const read = store.investigation();
-      if ([sessionId, ...(baseline ? [baseline] : [])].some(id => read.records(id, 4001) > 4000 ||
-          read.fieldRows({ sessionId: id }, maxSchemaFields + 1) > maxSchemaFields)) {
-        throw new WieError('WORKLOAD_LIMIT', 'El informe supera el presupuesto local por sesión.');
-      }
-      const markdown = format === 'executive' ? makeExecutiveReport(store, sessionId, baseline) : makeReport(store, sessionId, 25, baseline);
+      const markdown = store.investigation().snapshot(() => format === 'executive' ?
+        makeExecutiveReport(store, sessionId, baseline) : makeReport(store, sessionId, 25, baseline));
       return this.#report = { token: randomUUID(), markdown };
     }),
     research: (input: Validated<'research'>) => {
@@ -207,7 +238,17 @@ export class DesktopService {
     handoff: ({ reviewId }: Validated<'handoff'>) => {
       this.#jobs.ensureIdle();
       if (this.#draft?.preview.reviewId !== reviewId) throw new WieError('REVIEW_EXPIRED', 'Genera y revisa un resumen actualizado.');
-      return this.#handoff = this.#draft.authorize();
+      return this.#handoff = { ...this.#draft.authorize(), authorizedAt: new Date().toISOString() };
+    },
+    importReport: (_: Validated<'importReport'>): ReturnType<DesktopService['importReport']> | null => {
+      throw new WieError('REPORT_PICKER_REQUIRED', 'Selecciona el informe mediante el diálogo de WIE.');
+    },
+    aiReports: ({ offset }: Validated<'aiReports'>) => this.#reports.list(this.#reportScope(), offset),
+    aiReport: ({ id }: Validated<'aiReport'>) => {
+      const report = this.#reports.get(this.#reportScope(), id);
+      const token = randomUUID();
+      this.#report = { token, markdown: safeExternalExport(report) };
+      return { ...report, token };
     },
     copy: ({ token, source }: Validated<'copy'>) => {
       const content = source === 'handoff' && this.#handoff?.token === token ? this.#handoff.launch :

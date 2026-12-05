@@ -1,9 +1,10 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { open, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, protocol, session, type IpcMainInvokeEvent } from 'electron';
 import { WieError } from '../model.js';
 import { BackendClient } from './client.js';
+import { maxImportBytes } from './report-limits.js';
 import { desktopSchemas, failed, validate, type DesktopMethod } from './contracts.js';
 
 const origin = 'wie://app';
@@ -17,6 +18,7 @@ const assets = new Map<string, [string, string]>([
   ['/elements.js', ['elements.js', 'text/javascript; charset=utf-8']],
   ['/workflows.js', ['workflows.js', 'text/javascript; charset=utf-8']],
   ['/viewers.js', ['viewers.js', 'text/javascript; charset=utf-8']],
+  ['/report-view.js', ['report-view.js', 'text/javascript; charset=utf-8']],
 ]);
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'wie', privileges: { standard: true, secure: true } }]);
@@ -30,8 +32,9 @@ export async function openDesktop(node: string, data?: string) {
   if (!isAbsolute(node)) throw new Error('Node path must be absolute.');
   await app.whenReady();
   const backend = new BackendClient(node, data ?? app.getPath('userData'), repository);
+  let runtime;
   try {
-    await backend.ready();
+    runtime = await backend.ready();
     await readFile(new URL('./ui/index.html', import.meta.url));
   } catch (error) { await backend.shutdown(); throw error; }
   nativeTheme.themeSource = 'dark';
@@ -78,6 +81,27 @@ export async function openDesktop(node: string, data?: string) {
           const path = choice.filePaths[0];
           if (!choice.canceled && path) return await backend.request({ action: 'database', path });
         }
+        if (method === 'importReport') {
+          const choice = await dialog.showOpenDialog(window, { title: 'Importar informe externo revisado', properties: ['openFile'],
+            filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] });
+          const path = choice.filePaths[0];
+          if (choice.canceled || !path) return { ok: true, value: null };
+          const file = await open(path, 'r');
+          try {
+            const stat = await file.stat();
+            if (!stat.isFile() || stat.size > maxImportBytes) throw new WieError('REPORT_SIZE', 'El informe admite hasta 256 KiB.');
+            const buffer = Buffer.alloc(stat.size + 1);
+            let length = 0;
+            while (length < buffer.length) {
+              const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+              if (!bytesRead) break;
+              length += bytesRead;
+            }
+            if (length !== stat.size) throw new WieError('REPORT_CHANGED', 'El archivo cambió durante la importación.');
+            return await backend.request({ action: 'importReport', input,
+              markdown: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)) });
+          } finally { await file.close(); }
+        }
         const result = await backend.request({ method, input });
         if (method === 'saveReport' && result.ok && typeof result.value === 'string') {
           const choice = await dialog.showSaveDialog(window, { title: 'Guardar informe local', defaultPath: 'informe-wie.md',
@@ -107,5 +131,5 @@ export async function openDesktop(node: string, data?: string) {
   try { await window.loadURL(documentUrl); }
   catch (error) { await backend.shutdown(); throw error; }
   window.show();
-  return window;
+  return { window, runtime };
 }

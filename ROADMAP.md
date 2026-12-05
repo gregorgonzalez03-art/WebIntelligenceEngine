@@ -6,6 +6,7 @@
 5. Read-only MCP integration with bounded sanitized evidence, prompt injection defenses.
 6. Desktop UI, Windows packaging and performance tests.
 Do not start later milestones until the current acceptance tests pass or blockers are documented.
-# Estado del hito 6B
 
-Se implementaron el endurecimiento de inicio y cierre, las vistas locales, la búsqueda acotada, los presupuestos MCP y una distribución portable Windows x64. Quedan pendientes la ejecución integrada de Codex con aislamiento verificable del anfitrión, la conservación de informes de IA dentro de WIE y un instalador Windows. Las comparaciones y rutas de grandes capturas conservan sus límites de carga documentados.
+## Cierre de 6B
+
+Se implementaron comparación y resumen escalables, descubrimientos agrupados, búsqueda unificada, visores paginados, historial externo y empaquetado Windows x64. La ejecución integrada de Codex está bloqueada por la verificación de aislamiento efectivo del anfitrión Windows. El alcance, los resultados de prueba y las limitaciones del cierre se registran en PROJECT_STATUS.md y TESTING.md.

@@ -78,7 +78,7 @@ code { overflow-wrap: anywhere; color: #bed8eb }
 pre { margin: 8px 0 0; line-height: 1.5; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; max-height: 390px; padding: 12px; background: #0d131c; border: 1px solid var(--edge); border-radius: 5px; user-select: text }
 details { margin: 10px 0 }
 summary { cursor: pointer; color: var(--blue) }
-#detail { position: fixed; top: 0; bottom: 0; right: 0; width: min(680px, 61vw); background: #141c28; box-shadow: -8px 0 32px #0008; border-left: 1px solid #446175; padding: 20px; overflow: auto; z-index: 2 }
+#detail { position: fixed; top: 0; bottom: 0; right: 0; width: min(var(--detail-width, 680px), 76vw); background: #141c28; box-shadow: -8px 0 32px #0008; border-left: 1px solid #446175; padding: 20px; overflow: auto; z-index: 2 }
 #detail header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px }
 #detail header h2 { margin-bottom: 0 }
 .checks { display: grid; gap: 8px; margin: 9px 0 }
@@ -88,6 +88,14 @@ summary { cursor: pointer; color: var(--blue) }
 .syntax { color: #8edac6 }
 .source-lines { white-space: pre; overflow: auto }
 @media (min-width: 1250px) {
-  body.with-detail { grid-template-columns: 218px minmax(0, 1fr) minmax(360px, 36vw) }
+  body.with-detail { grid-template-columns: 218px minmax(0, 1fr) minmax(0, min(var(--detail-width, 36vw), 60vw)) }
   #detail { position: sticky; top: 0; height: 100vh; width: auto; box-shadow: none }
 }
+
+.detail-grip { position: absolute; left: 0; top: 0; bottom: 0; width: 9px; z-index: 1; cursor: ew-resize; touch-action: none }
+.detail-grip:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px }
+body.detail-maximized #detail { position: fixed; inset: 0; width: auto; height: auto; z-index: 4 }
+.detail-maximized .detail-grip { display: none }
+.source-lines.wrap-lines { white-space: pre-wrap; overflow-wrap: anywhere }
+.selected-source-line { background: #294659 }
+.table-wrap .link { white-space: normal; overflow-wrap: anywhere }

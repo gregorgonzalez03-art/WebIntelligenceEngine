@@ -145,6 +145,7 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
     const request: Input<'research'> = {
       sessionIds: state.sessions, objective: state.objective, maxItems: Number(state.maxItems), maxBytes: Number(state.maxBytes),
       queryUnits: Number(state.units), resultBytes: Number(state.bytes),
+      preset: ({ rápida: 'quick', equilibrada: 'balanced', profunda: 'deep' } as const)[presetName() as keyof typeof presets] ?? 'custom',
       selections: [...state.selections.values()].map(({ value: _value, ...item }) => item),
     };
     view.disabled = prepare.disabled = true;
@@ -182,7 +183,7 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
       controls.replaceChildren(button('Copiar invocación de Codex', () => actions.run(async () => {
         await value(api.copy({ source: 'handoff', token: handoff.token }));
         actions.notify('Invocación copiada. Pégala en PowerShell para iniciar la investigación externa.');
-      }), 'primary'));
+      }), 'primary'), disclosure('Importar informe de Codex', importControls(handoff.token)));
     }));
     authorize.disabled = true;
     check.addEventListener('change', () => { authorize.disabled = !check.checked; });
@@ -198,6 +199,28 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
       element('div', 'checks', element('label', '', check, 'Revisé el alcance, el objetivo y la divulgación de esta investigación.')),
       controls));
   }
+  function importControls(token: string) {
+    const approval = element('input');
+    approval.type = 'checkbox';
+    const status = select([['completed', 'Completada'], ['cancelled', 'Cancelada']], 'completed');
+    const model = input('Modelo informado');
+    model.maxLength = 80;
+    const duration = input('Segundos, si se conocen', '', 'number');
+    duration.min = '0';
+    const submit = button('Elegir archivo Markdown', () => actions.run(async () => {
+      const result = await value(api.importReport({ token, approved: true,
+        status: status.value === 'cancelled' ? 'cancelled' : 'completed',
+        ...(model.value.trim() ? { model: model.value.trim() } : {}),
+        ...(duration.value ? { durationSeconds: Number(duration.value) } : {}) }));
+      if (result) actions.notify('Informe externo guardado en Informes.');
+    }));
+    submit.disabled = true;
+    approval.addEventListener('change', () => { submit.disabled = !approval.checked; });
+    return element('div', '', element('div', 'form-row', label('Estado informado', status),
+      label('Modelo', model), label('Duración', duration)),
+      element('div', 'checks', element('label', '', approval, 'Revisé el informe externo y retiré las credenciales y datos privados.')), submit);
+  }
+
   show();
   return element('div', 'stack', panel('Alcance de la investigación', muted('Agrega sesiones desde Sesiones o desde el selector superior. La primera sirve de base para las comparaciones. Se preparan las sesiones finalizadas.'),
     ...(scoped.length ? scoped : [muted('No hay sesiones autorizadas.')]), prepare),
@@ -209,9 +232,12 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
   panel('Divulgaciones seleccionadas', ...(transfer.length ? transfer : [muted('Selecciona nombres o escalares elegibles en el detalle de una evidencia autorizada.')])),
   output);
 
-  function presetControl() {
-    const current = Object.entries(presets).find(([, values]) =>
+  function presetName() {
+    return Object.entries(presets).find(([, values]) =>
       values.join('/') === [state.maxItems, state.maxBytes, state.units, state.bytes].join('/'))?.[0] ?? '';
+  }
+  function presetControl() {
+    const current = presetName();
     const control = select([['', 'Personalizado'], ['rápida', 'Rápida'], ['equilibrada', 'Equilibrada'], ['profunda', 'Profunda']], current);
     control.addEventListener('change', () => {
       const preset = presets[control.value as keyof typeof presets];

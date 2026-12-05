@@ -12,6 +12,7 @@
     "desktop:build": "tsc && node src/desktop/assets.mjs",
     "desktop": "node dist/src/desktop/launch.js",
     "desktop:smoke": "node dist/lab/desktop-launch.js",
+    "desktop:installer": "node src/desktop/package-installer.mjs",
     "desktop:package": "npm run desktop:build && node src/desktop/package-windows.mjs",
     "test": "npm run build && node --test dist/tests/*.test.js",
     "wie": "node dist/src/cli/main.js"

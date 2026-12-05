@@ -19,12 +19,14 @@ export interface SearchOptions {
   sessionId?: string;
   id?: string;
   query?: string;
+  matchMetadata?: boolean;
   url?: string;
   field?: string;
   type?: EvidenceType;
   limit?: number;
   includeBody?: boolean;
   after?: number;
+  sort?: 'sequence' | 'size' | 'status';
   endpoint?: string;
   shape?: string;
   kind?: Field['types'][number];
@@ -123,6 +125,8 @@ export class EvidenceStore {
   readonly javascript: JavaScriptStore;
   readonly security: SecurityStore;
   readonly #db: DatabaseSync;
+  readonly #fieldsByEvidence: StatementSync;
+  readonly #rowsByEndpoint: StatementSync;
   readonly #active: StatementSync;
   readonly #write: StatementSync;
   readonly #field: StatementSync;
@@ -154,6 +158,9 @@ export class EvidenceStore {
         'content_hash, body_bytes, logical_bytes, redactions, js_kind, response_policies) VALUES (', Array(27).fill('?').join(','), ')',
       ].join(' '));
       this.#field = this.#db.prepare(fieldInsertSql);
+      this.#fieldsByEvidence = this.#db.prepare('SELECT * FROM evidence_fields WHERE evidence_id=? ORDER BY path');
+      this.#rowsByEndpoint = this.#db.prepare(
+        'SELECT id,url,status,state,shape,content_hash,fields_limited,mime FROM evidence WHERE session_id=? AND endpoint=? ORDER BY seq');
       this.#use = this.#db.prepare('UPDATE sessions SET storage_used=storage_used+?, evidence_count=evidence_count+1 WHERE id=?');
       this.javascript = new JavaScriptStore(this.#db);
       this.security = new SecurityStore(this.#db, this.javascript);
@@ -294,8 +301,12 @@ export class EvidenceStore {
       if (!/[\p{L}\p{N}]/u.test(options.query)) {
         throw new WieError('INVALID_QUERY', 'La búsqueda textual requiere al menos una letra o un número.');
       }
-      clauses.push('e.seq IN (SELECT rowid FROM evidence_text WHERE evidence_text MATCH ?)');
+      const match = 'e.seq IN (SELECT rowid FROM evidence_text WHERE evidence_text MATCH ?)';
       values.push('"' + options.query.replaceAll('"', '""') + '"');
+      if (options.matchMetadata) {
+        clauses.push('(' + match + ' OR e.method=upper(?) OR e.status=? OR lower(e.mime)=lower(?) OR e.state=lower(?))');
+        values.push(options.query, /^\d{3}$/.test(options.query) ? Number(options.query) : null, options.query, options.query);
+      } else clauses.push(match);
     }
     if (options.url !== undefined) {
       clauses.push('e.url GLOB ?');
@@ -325,12 +336,22 @@ export class EvidenceStore {
         values.push(value);
       }
     }
+    const order = options.sort === 'size' ? { column: 'e.body_bytes', direction: 'DESC', op: '<' } :
+      options.sort === 'status' ? { column: 'coalesce(e.status,0)', direction: 'ASC', op: '>' } : undefined;
     if (options.after !== undefined) {
       if (!Number.isSafeInteger(options.after) || options.after < 1) {
         throw new WieError('INVALID_CURSOR', 'El cursor debe ser un entero positivo.');
       }
-      clauses.push('e.seq < ?');
-      values.push(options.after);
+      if (order) {
+        const anchor = this.#db.prepare('SELECT ' + order.column + ' AS value FROM evidence e WHERE e.seq=? AND e.session_id=?')
+          .get(options.after, options.sessionId ?? '');
+        if (!anchor) throw new WieError('INVALID_CURSOR', 'El cursor de red no pertenece a esta sesión.');
+        clauses.push('(' + order.column + order.op + '? OR (' + order.column + '=? AND e.seq<?))');
+        values.push(Number(anchor.value), Number(anchor.value), options.after);
+      } else {
+        clauses.push('e.seq < ?');
+        values.push(options.after);
+      }
     }
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 250) {
@@ -341,7 +362,7 @@ export class EvidenceStore {
       'e.endpoint, e.shape, e.target, e.delivery, e.body_bytes, e.redactions, e.response_policies';
     const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
     const rows = this.#db.prepare('SELECT ' + columns + (options.includeBody ? ', e.body' : '') +
-      ' FROM evidence e' + where + ' ORDER BY e.seq DESC LIMIT ?').all(...values, limit + 1)
+      ' FROM evidence e' + where + ' ORDER BY ' + (order ? order.column + ' ' + order.direction + ',' : '') + 'e.seq DESC LIMIT ?').all(...values, limit + 1)
       .map(row => ({ ...row, redactions: row.redactions === null ? null :
         JSON.parse(String(row.redactions)) as RedactionDiagnostics, response_policies: row.response_policies === null ? null :
         JSON.parse(String(row.response_policies)) as ResponsePolicies })) as unknown as EvidenceRow[];
@@ -369,7 +390,7 @@ export class EvidenceStore {
   }
 
   fieldDetails(id: string): Field[] {
-    return this.#db.prepare('SELECT * FROM evidence_fields WHERE evidence_id=? ORDER BY path').all(id).map(row => ({
+    return this.#fieldsByEvidence.all(id).map(row => ({
       path: String(row.path), occurrences: Number(row.occurrences), types: JSON.parse(String(row.kinds)) as Field['types'],
       values: JSON.parse(String(row.digests)) as string[], limited: Boolean(row.values_limited),
     }));
@@ -383,27 +404,60 @@ export class EvidenceStore {
     ].join(' ')).all(sessionId, limit, after) as unknown as Endpoint[];
   }
 
+  *comparisonEndpoints(before: string, after: string): Iterable<{ key: string; left?: Endpoint; right?: Endpoint }> {
+    const statement = this.#db.prepare(
+      'SELECT session_id, endpoint AS key, origin, count(*) AS records, sum(shape IS NOT NULL) AS json,' +
+      ' sum(state IN (' + unavailable + ') OR fields_limited=1) AS incomplete,min(id) AS evidenceId' +
+      ' FROM evidence WHERE session_id IN (?,?) AND endpoint IS NOT NULL' +
+      ' GROUP BY session_id,endpoint,origin ORDER BY endpoint,session_id');
+    let pair: { key: string; left?: Endpoint; right?: Endpoint } | undefined;
+    for (const raw of statement.iterate(before, after)) {
+      const { session_id, ...row } = raw;
+      const endpoint = row as unknown as Endpoint;
+      if (pair && pair.key !== endpoint.key) { yield pair; pair = undefined; }
+      pair ??= { key: endpoint.key };
+      if (session_id === before) pair.left = endpoint;
+      if (session_id === after) pair.right = endpoint;
+    }
+    if (pair) yield pair;
+  }
+
   endpointRows(sessionId: string, endpoint: string): Iterable<StructuralRow> {
-    return this.#db.prepare(
-      'SELECT id,url,status,state,shape,content_hash,fields_limited,mime FROM evidence WHERE session_id=? AND endpoint=? ORDER BY seq',
-    ).iterate(sessionId, endpoint) as unknown as Iterable<StructuralRow>;
+    return this.#rowsByEndpoint.iterate(sessionId, endpoint) as unknown as Iterable<StructuralRow>;
   }
 
-  schemaGroups(sessionId: string, endpoint?: string): { shape: string; records: number; evidenceId: string }[] {
+  endpointCount(sessionId: string): number {
+    return Number(this.#db.prepare('SELECT count(DISTINCT endpoint) AS n FROM evidence WHERE session_id=?').get(sessionId)?.n);
+  }
+
+  schemaGroups(sessionId: string, endpoint?: string, limit = -1): { shape: string; records: number; evidenceId: string }[] {
     return this.#db.prepare('SELECT shape,count(*) AS records,min(id) AS evidenceId FROM evidence WHERE session_id=? AND shape IS NOT NULL' +
-      (endpoint === undefined ? '' : ' AND endpoint=?') + ' GROUP BY shape ORDER BY records DESC,shape')
-      .all(...(endpoint === undefined ? [sessionId] : [sessionId, endpoint])) as ReturnType<EvidenceStore['schemaGroups']>;
+      (endpoint === undefined ? '' : ' AND endpoint=?') + ' GROUP BY shape ORDER BY records DESC,shape LIMIT ?')
+      .all(...(endpoint === undefined ? [sessionId] : [sessionId, endpoint]), limit) as ReturnType<EvidenceStore['schemaGroups']>;
   }
 
-  repeats(sessionId: string): { endpoint: string; records: number; firstId: string; lastId: string }[] {
+  relatedStructures(sessionId: string, limit: number) {
+    return this.#db.prepare([
+      'WITH samples AS (SELECT shape,endpoint,count(*) AS records,min(id) AS witness FROM evidence',
+      'WHERE session_id=? AND endpoint IS NOT NULL AND shape IS NOT NULL GROUP BY shape,endpoint),',
+      'groups AS (SELECT shape,sum(records) AS records,count(*) AS endpoints,min(endpoint) AS first,max(endpoint) AS last',
+      'FROM samples GROUP BY shape HAVING count(*)>1)',
+      'SELECT g.records,g.endpoints,a.witness AS firstId,b.witness AS lastId FROM groups g',
+      'JOIN samples a ON a.shape=g.shape AND a.endpoint=g.first',
+      'JOIN samples b ON b.shape=g.shape AND b.endpoint=g.last ORDER BY g.records DESC,g.shape LIMIT ?',
+    ].join(' ')).all(sessionId, limit)
+      .map(row => ({ records: Number(row.records), endpoints: Number(row.endpoints), firstId: String(row.firstId), lastId: String(row.lastId) }));
+  }
+
+  repeats(sessionId: string, limit = -1): { endpoint: string; records: number; firstId: string; lastId: string }[] {
     return this.#db.prepare([
       'SELECT endpoint,count(*) AS records,min(id) AS firstId,max(id) AS lastId FROM evidence',
       'WHERE session_id=? AND endpoint IS NOT NULL AND content_hash IS NOT NULL',
-      'GROUP BY endpoint,content_hash HAVING count(*)>1 ORDER BY records DESC,endpoint,firstId',
-    ].join(' ')).all(sessionId) as ReturnType<EvidenceStore['repeats']>;
+      'GROUP BY endpoint,content_hash HAVING count(*)>1 ORDER BY records DESC,endpoint,firstId LIMIT ?',
+    ].join(' ')).all(sessionId, limit) as ReturnType<EvidenceStore['repeats']>;
   }
 
-  redundant(sessionId: string): { endpoint: string; otherEndpoint: string; evidenceId: string; otherId: string; endpoints: number }[] {
+  redundant(sessionId: string, limit = -1): { endpoint: string; otherEndpoint: string; evidenceId: string; otherId: string; endpoints: number }[] {
     return this.#db.prepare([
       'WITH copies AS (SELECT content_hash,endpoint,min(id) AS id FROM evidence',
       'WHERE session_id=? AND endpoint IS NOT NULL AND content_hash IS NOT NULL GROUP BY content_hash,endpoint),',
@@ -411,8 +465,8 @@ export class EvidenceStore {
       'FROM copies GROUP BY content_hash HAVING count(*)>1)',
       'SELECT a.endpoint,b.endpoint AS otherEndpoint,a.id AS evidenceId,b.id AS otherId,g.total AS endpoints',
       'FROM groups g JOIN copies a ON a.content_hash=g.content_hash AND a.endpoint=g.first',
-      'JOIN copies b ON b.content_hash=g.content_hash AND b.endpoint=g.last ORDER BY g.total DESC,a.endpoint,b.endpoint,a.id',
-    ].join(' ')).all(sessionId) as ReturnType<EvidenceStore['redundant']>;
+      'JOIN copies b ON b.content_hash=g.content_hash AND b.endpoint=g.last ORDER BY g.total DESC,a.endpoint,b.endpoint,a.id LIMIT ?',
+    ].join(' ')).all(sessionId, limit) as ReturnType<EvidenceStore['redundant']>;
   }
 
   structuralFields(sessionId: string, endpoint?: string, shape?: string): Iterable<{ id: string; field: Field }> {

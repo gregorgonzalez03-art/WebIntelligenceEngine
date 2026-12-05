@@ -277,15 +277,50 @@ npm.cmd test
 ```
 
 La suite usa Chromium real y SQLite temporal. Incluye migraciones, recuperación, paginación estable, presupuestos, cuerpos grandes, targets, diferencias, políticas HTTP y redacción de secretos sintéticos. El trabajo posterior figura en [ROADMAP.md](ROADMAP.md).
-# Escritorio Windows x64 · hito 6B
+# Escritorio Windows x64 · hito 6B final
 
-Desde el repositorio usa `npm.cmd run desktop:build` y `npm.cmd run desktop`.
-`npm.cmd run desktop -- --smoke` abre y cierra la entrada normal con datos temporales.
+Desde el repositorio, con Node.js 24.15.0 y las dependencias fijadas ya instaladas:
 
-Genera la carpeta portable con `npm.cmd run desktop:package`. La compilación usa las dependencias del lockfile y el Chromium instalado para la versión fijada de Playwright. Si Chromium falta en el equipo de construcción, usa `npx.cmd playwright install chromium`. El destino es `dist/WIE-0.1.0-win-x64-portable`. El empaquetador requiere un destino nuevo para evitar mezclar dos distribuciones.
+```powershell
+npm.cmd run desktop:build
+npm.cmd run desktop
+npm.cmd run desktop -- --smoke
+```
 
-Distribuye la carpeta portable completa y abre `WIE Desktop.exe`. El equipo de destino necesita Node.js 24.15 o posterior de la serie 24 instalado como `%ProgramFiles%\nodejs\node.exe`. Electron y Chromium viajan con la distribución. WIE carece de firma de distribución propia. Los datos se guardan en el perfil de Windows y sobreviven al reemplazo de la carpeta portable. Valida una copia independiente con `node lab/windows-package-smoke.mjs`.
+## Comparación, descubrimientos y exploración
 
-Descubrimientos enlaza observaciones pasivas, rutas de configuración y resultados AST con sus evidencias. Búsqueda global pagina red, rutas JSON, etiquetas AST y hallazgos por regla en las sesiones elegidas para el alcance. El detalle muestra un árbol JSON para cuerpos completos dentro de la vista previa y un visor de scripts con búsqueda y líneas. Informes ofrece Markdown ejecutivo y técnico mediante un diálogo nativo.
+- Comparación procesa hasta 24.000 evidencias y 600.000 filas de campos indexados entre dos sesiones. Permite recorrer y filtrar cambios de estructura, tipos y valores sanitizados elegibles. Las rutas ausentes se describen como ausentes de la muestra. La cobertura y los presupuestos se muestran por separado.
+- Descubrimientos agrupa variaciones de configuración, coincidencias AST con tráfico, estructuras compartidas, respuestas repetidas y hallazgos pasivos. Cada grupo conserva testigos y límites de interpretación.
+- Búsqueda global está disponible en Todas las categorías o con una categoría concreta. Usa las sesiones seleccionadas. Red aplica el orden por secuencia, bytes o estado HTTP antes de paginar.
+- El detalle se puede redimensionar y maximizar. JSON carga 40 hijos por página y permite buscar rutas de una rama. JavaScript carga segmentos acotados, permite saltar desde una ubicación AST, buscar texto exacto y ajustar las líneas largas.
+- Informes genera Markdown técnico y ejecutivo. La ventana admite cancelación de informes y comparaciones. El historial de informes externos está en Informes. Para guardar uno, autoriza la revisión en Investigación IA, revisa el Markdown externo e impórtalo desde esa misma revisión.
 
-La investigación local funciona sin Codex. El traspaso revisado requiere un Codex CLI compatible instalado y autenticado. Los preajustes Rápida, Equilibrada y Profunda aplican presupuestos internos de consultas y bytes de WIE. El consumo de tokens depende de Codex. La ejecución integrada queda pendiente de verificar que el anfitrión pueda limitar las herramientas y el acceso a archivos de la investigación.
+## Empaquetado
+
+El portable y el instalador incluyen Electron, Chromium y Node.js 24.15.0. Los datos se conservan en el perfil de Windows. Los artefactos de WIE carecen de firma propia. El instalador es por usuario, usa el directorio `%LOCALAPPDATA%\Programs\WIE Desktop` y permite desinstalar el programa conservando los datos de investigación.
+
+En el equipo de construcción, descarga el ZIP de Node y el compilador NSIS 3.12. Si falta el Chromium fijado en el equipo de construcción, ejecuta `npx.cmd playwright install chromium`.
+
+```powershell
+New-Item -ItemType Directory -Path dist -Force | Out-Null
+curl.exe --fail --location --output dist/node-v24.15.0-win-x64.zip https://nodejs.org/dist/v24.15.0/node-v24.15.0-win-x64.zip
+curl.exe --fail --location --output dist/nsis-3.12.zip 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.12/nsis-3.12.zip'
+(Get-FileHash dist/nsis-3.12.zip -Algorithm SHA256).Hash
+# Comprueba 56581F90DB321581C5381193D796FFFCF2D24B2F8FED2160A6C6A3BAA67F2C4F antes de extraer.
+Expand-Archive -LiteralPath dist/nsis-3.12.zip -DestinationPath dist/nsis-toolchain
+$env:WIE_PACKAGE_NAME = 'WIE-0.1.0-win-x64-portable-6b-release'
+$env:WIE_SETUP_NAME = 'WIE-0.1.0-win-x64-setup-6b-release.exe'
+npm.cmd run desktop:package
+npm.cmd run desktop:installer
+& '.\dist\WIE-0.1.0-win-x64-portable-6b-release\WIE Desktop.exe'
+# O bien inicia el instalador.
+& '.\dist\WIE-0.1.0-win-x64-setup-6b-release.exe'
+# Después de instalarlo en la ubicación predeterminada:
+& "$env:LOCALAPPDATA\Programs\WIE Desktop\WIE Desktop.exe"
+```
+
+El empaquetador verifica el SHA-256 oficial de Node fijado en el código y copia su licencia y avisos. Usa un nombre de salida nuevo en cada reconstrucción. Puedes indicar un `makensis.exe` absoluto con `WIE_MAKENSIS`. [Node.js 24.15.0](https://nodejs.org/dist/v24.15.0/SHASUMS256.txt) · [NSIS 3.12](https://sourceforge.net/projects/nsis/files/NSIS%203/3.12/)
+
+## Codex e informes externos
+
+La ejecución directa permanece deshabilitada. Codex 0.174.0 rechazó el perfil de prueba con lecturas restringidas en el backend de Windows sin elevación. El alcance MCP de WIE limita sus propias herramientas. La invocación manual opera con los permisos independientes del anfitrión de Codex y requiere una instalación compatible ya autenticada. Rápida, Equilibrada y Profunda acotan consultas y bytes de WIE. El historial externo registra el objetivo, alcance, preajuste, fecha, estado y límites revisados. El modelo y la duración se guardan si se conocen. La importación no aporta telemetría de uso ni verificación independiente de conclusiones.

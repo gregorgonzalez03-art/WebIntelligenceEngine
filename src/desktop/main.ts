@@ -2,7 +2,7 @@ import { app, dialog, type BrowserWindow } from 'electron';
 import { openDesktop } from './window.js';
 import { isAbsolute, join } from 'node:path';
 
-const node = app.isPackaged ? join(process.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', 'node.exe') :
+const node = app.isPackaged ? join(process.resourcesPath, 'node', 'node.exe') :
   process.argv.find(value => value.startsWith('--wie-node='))?.slice('--wie-node='.length);
 if (app.isPackaged) process.env.PLAYWRIGHT_BROWSERS_PATH = join(process.resourcesPath, 'browsers');
 app.setName('WIE Desktop');
@@ -20,11 +20,11 @@ else if (!node) {
     desktop.show();
     desktop.focus();
   });
-  void openDesktop(node).then(window => {
+  void openDesktop(node).then(({ window, runtime }) => {
     desktop = window;
     if (smoke) {
       if (!window.isVisible()) throw new Error('Window is hidden.');
-      process.stdout.write('WIE Desktop: WINDOW_VISIBLE\n');
+      process.stdout.write('WIE Desktop: WINDOW_VISIBLE\n' + JSON.stringify(runtime) + '\n');
       window.close();
     }
   }).catch((error: unknown) => {

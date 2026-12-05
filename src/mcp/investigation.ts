@@ -24,8 +24,6 @@ type FieldInput = BoundedInput & { fieldRef?: string | undefined };
 export const coverageSections = ['capture', 'targets', 'javascript', 'security', 'lab'] as const;
 
 const sessionCap = 4000;
-const compareRecords = 512;
-const compareFields = 8192;
 const schemaFields = 16_384;
 const javascriptSources = 1024;
 const javascriptBytes = 8 * 1024 * 1024;
@@ -39,6 +37,7 @@ export class Investigation {
   readonly #projection: Projection;
   readonly #approved = new Map<string, ApprovedScalar[]>();
   readonly #disclosures: Disclosure[];
+  #comparison?: { key: string; data: ReturnType<typeof compareSessions> };
   #cachedBrief?: { key: string; data: ReturnType<typeof packBrief> };
 
   constructor(private readonly store: EvidenceStore, private readonly permitted: ReadonlySet<string>,
@@ -249,12 +248,6 @@ export class Investigation {
     this.#session(before);
     this.#session(after);
     if (before === after) throw new WieError('INVALID_ARGUMENTS', 'Compare two distinct permitted sessions.');
-    const left = this.#bound(before, compareRecords);
-    this.#bound(after, compareRecords - left);
-    const fields = this.#read.fieldRows({ sessionId: before }, compareFields + 1);
-    if (fields > compareFields || this.#read.fieldRows({ sessionId: after }, compareFields - fields + 1) > compareFields - fields) {
-      throw new WieError('WORKLOAD_LIMIT', 'Comparison exceeds its combined structural field budget.');
-    }
     const approvals = (sessionId: string) => [
       ...[...this.#approved.keys()].flatMap(id => this.#validScalars(sessionId, id)),
       ...this.#disclosures.flatMap(item => item.sessionId === sessionId && item.kind === 'scalar' && item.value !== undefined ?
@@ -262,14 +255,20 @@ export class Investigation {
     ];
     const former = approvals(before);
     const latter = approvals(after);
-    const result = compareSessions(this.store, before, after, focused ? compareFields * 4 : offset + limit + 1, (path, oldIds, newIds) => {
-      const old = former.find(item => item.path === path && oldIds.includes(item.evidenceId));
-      return old !== undefined && latter.some(item => item.path === path && newIds.includes(item.evidenceId) && item.value !== old.value);
-    });
-    const combined = focused ? result.entries.sort((a, b) => Number(Boolean(b.configuration)) - Number(Boolean(a.configuration)) ||
-      Number(b.kind === 'data_type_changed') - Number(a.kind === 'data_type_changed') ||
-      Number(b.certainty === 'observed') - Number(a.certainty === 'observed')) : [...result.coverage, ...result.entries];
-    const rows = combined.slice(offset, offset + limit + 1).map(row => ({ kind: row.kind,
+    const start = focused ? 0 : Math.floor(offset / 64) * 64;
+    const key = JSON.stringify([before, after, start]);
+    const result = (!focused && this.#comparison?.key === key ? this.#comparison.data : undefined) ??
+      compareSessions(this.store, before, after, focused ? limit + 1 : 90, (path, oldIds, newIds) => {
+        const old = former.find(item => item.path === path && oldIds.includes(item.evidenceId));
+        return old !== undefined && latter.some(item => item.path === path && newIds.includes(item.evidenceId) && item.value !== old.value);
+      }, focused ? { priority: true } : { offset: start });
+    if (!focused) this.#comparison = { key, data: result };
+    const combined = focused ? result.entries : result.entries.slice(offset - start, offset - start + limit + 1);
+    const coverageOffset = Math.max(0, offset - result.matches);
+    if (!focused && combined.length < limit + 1) {
+      combined.push(...result.coverage.slice(coverageOffset, coverageOffset + limit + 1 - combined.length));
+    }
+    const rows = combined.map(row => ({ kind: row.kind,
       category: row.certainty === 'observed' ? 'direct_observation' : 'sample_observation',
       confidence: row.certainty === 'observed' ? 'high' : 'limited', certainty: row.certainty,
       beforeEvidenceIds: row.before.map(safeId), afterEvidenceIds: row.after.map(safeId),
@@ -278,8 +277,8 @@ export class Investigation {
       ...(row.configuration !== undefined ? { configurationHint: row.configuration } : {}),
       ...(row.types ? { types: row.types } : {}),
     }));
-    return { summary: { beforeSessionId: before, afterSessionId: after, changes: combined.length + result.omitted,
-      valueChangeScope: 'approved_scalar_witnesses' }, ...offsetPage(rows, limit, offset, rows.length > limit || result.omitted > 0),
+    return { summary: { beforeSessionId: before, afterSessionId: after, changes: result.total + (focused ? 0 : result.coverage.length),
+      valueChangeScope: 'approved_scalar_witnesses' }, ...offsetPage(rows, limit, offset, rows.length > limit),
       rows: rows.slice(0, limit) };
   }
 
@@ -315,11 +314,7 @@ export class Investigation {
     };
     const sessionSummaries = input.sessionIds.map((id, index) => {
       const session = this.#session(id);
-      const records = this.#read.records(id, sessionCap + 1);
-      if (records > sessionCap) {
-        missing.add('session_workload_limit');
-        return { id, status: status(session.status), recordsAtLeast: records };
-      }
+      const records = session.evidence_count;
       const security = this.store.security.search(session, { limit: Math.min(input.maxItems, 4) });
       const js = this.store.javascript.summary(id);
       const jsIncomplete = this.store.javascript.incomplete(id);
@@ -333,10 +328,10 @@ export class Investigation {
       add('security', security.findings.map(row => ({ session: index + 1, rule: choice(ruleIds, row.ruleId),
         severity: row.severity, classification: row.classification, witness: safeId(row.evidenceIds[0] ?? ''),
         witnesses: row.evidenceCount, labDetection: row.laboratoryEvidenceIds.length > 0 })), security.nextCursor !== null);
-      const work = this.#read.javascriptWork(id, javascriptSources + 1);
+      const work = this.#read.javascriptWork(id, javascriptSources + 1, undefined, true);
       if (work.sources > javascriptSources || work.bytes > javascriptBytes) missing.add('javascript_workload_limit');
       else {
-        const result = this.store.javascript.search(id, { limit: Math.min(48, input.maxItems * 4), focused: true });
+        const result = this.store.javascript.search(id, { limit: Math.min(48, input.maxItems * 4), focused: true, distinctSources: true });
         const scripts = new Map<string, { session: number; evidenceId: string; source: number | null;
           observations: unknown[]; keys: Set<string> }>();
         let limited = result.more || result.correlationSampleLimited;

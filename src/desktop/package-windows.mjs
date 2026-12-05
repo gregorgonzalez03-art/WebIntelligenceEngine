@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
@@ -10,7 +11,22 @@ const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
 const require = createRequire(import.meta.url);
 const electron = require('electron');
 const version = lock.packages[''].version;
-const output = join(root, 'dist', 'WIE-' + version + '-win-x64-portable');
+const name = process.env.WIE_PACKAGE_NAME ?? 'WIE-' + version + '-win-x64-portable';
+if (!/^WIE-[a-zA-Z0-9.-]{1,80}$/.test(name)) throw new Error('Invalid WIE_PACKAGE_NAME.');
+const output = join(root, 'dist', name);
+if (existsSync(output)) throw new Error('Package output already exists. Set WIE_PACKAGE_NAME to a fresh directory name.');
+const runtimeVersion = '24.15.0';
+const runtimeName = 'node-v' + runtimeVersion + '-win-x64';
+const archive = join(root, 'dist', runtimeName + '.zip');
+const expectedHash = 'cc5149eabd53779ce1e7bdc5401643622d0c7e6800ade18928a767e940bb0e62';
+if (!existsSync(archive)) throw new Error('Download https://nodejs.org/dist/v' + runtimeVersion + '/' + runtimeName + '.zip into dist/.');
+const hash = createHash('sha256').update(readFileSync(archive)).digest('hex');
+if (hash !== expectedHash) throw new Error('Node.js release archive fails the pinned official SHA-256.');
+const staging = mkdtempSync(join(root, 'dist', 'node-runtime-'));
+execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'),
+  ['-xf', archive, '-C', staging, ...['node.exe', 'LICENSE', 'README.md'].map(file => runtimeName + '/' + file)],
+  { windowsHide: true });
+const nodeRoot = join(staging, runtimeName);
 const app = join(output, 'resources', 'app');
 const browsers = join(output, 'resources', 'browsers');
 const browser = dirname(dirname(chromium.executablePath()));
@@ -37,6 +53,8 @@ cpSync(electronRoot, output, { recursive: true, filter: path => path === electro
   runtimeFiles.has(relative(electronRoot, path).split(sep)[0]) });
 renameSync(join(output, 'electron.exe'), join(output, 'WIE Desktop.exe'));
 mkdirSync(app, { recursive: true });
+renameSync(nodeRoot, join(output, 'resources', 'node'));
+writeFileSync(join(output, 'resources', 'node', 'SHASUMS256.txt'), expectedHash + '  ' + runtimeName + '.zip\r\n');
 cpSync(join(root, 'dist', 'src'), join(app, 'dist', 'src'), { recursive: true });
 for (const { path, name } of production) {
   cpSync(path, join(app, name), { recursive: true, filter: source => source === path ||
@@ -47,7 +65,7 @@ writeFileSync(join(app, 'package.json'), JSON.stringify({
   name: 'wie-desktop', version, type: 'module', main: 'dist/src/desktop/main.js',
 }));
 writeFileSync(join(output, 'LEEME.txt'), 'WIE Desktop para Windows x64.\r\n' +
-  'Instala Node.js 24.15 o posterior de la serie 24 en Program Files\\nodejs.\r\n' +
+  'Incluye Node.js ' + runtimeVersion + ' y Chromium.\r\n' +
   'Ejecuta WIE Desktop.exe. Los datos se conservan en el perfil de usuario.\r\n' +
   'La distribución de WIE no tiene firma propia. Codex es opcional y requiere instalación y autenticación separadas.\r\n');
 process.stdout.write(output + '\n');

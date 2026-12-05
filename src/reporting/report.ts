@@ -1,5 +1,4 @@
 import type { EvidenceStore } from '../storage/evidence-store.js';
-import { configPath, inventory } from '../analysis/intelligence.js';
 import { compareSessions } from '../analysis/difference.js';
 
 const findingCategories = { http_policy: 'Política HTTP', privacy: 'Privacidad', client_security: 'Seguridad cliente' };
@@ -27,7 +26,7 @@ export function makeExecutiveReport(store: EvidenceStore, id: string, baseline?:
   if (!security.findings.length) lines.push('Sin hallazgos guardados en esta muestra.');
   if (security.nextCursor) lines.push('El informe técnico permite revisar más hallazgos.');
   if (baseline) {
-    const comparison = compareSessions(store, baseline, id, 6);
+    const comparison = compareSessions(store, baseline, id, 6, undefined, { priority: true });
     lines.push('', '## Cambios observados', '', '- Sesión inicial ' + text(baseline),
       ...comparison.entries.map(row => '- ' + text(row.kind) + ' · ' + text(row.path ?? row.endpoint ?? 'Muestra') +
         ' · ' + text(row.certainty) + ' · Antes ' + row.before.map(text).join(', ') + ' · Después ' + row.after.map(text).join(', ')),
@@ -42,10 +41,12 @@ export function makeReport(store: EvidenceStore, sessionId?: string, limit = 100
   const rows = store.search({ sessionId: session.id, limit });
   const groups = store.counts(session.id);
   const count = groups.reduce((sum, entry) => sum + entry.total, 0);
-  const endpoints = store.endpoints(session.id);
-  const { fields, schemas, fieldsLimited } = inventory(store, session.id);
-  const repetitions = store.repeats(session.id);
-  const redundancy = store.redundant(session.id);
+  const read = store.investigation();
+  const endpoints = store.endpoints(session.id, limit);
+  const schemas = store.schemaGroups(session.id, undefined, limit + 1);
+  const fieldsLimited = read.fieldRows({ sessionId: session.id }, 600_001) > 600_000;
+  const repetitions = store.repeats(session.id, limit + 1);
+  const redundancy = store.redundant(session.id, limit + 1);
   const lines = [
     '# Informe de evidencia WIE',
     '',
@@ -64,7 +65,7 @@ export function makeReport(store: EvidenceStore, sessionId?: string, limit = 100
     ...endpoints.slice(0, limit).map(entry => '| ' +
       [entry.key, entry.records, entry.json, entry.incomplete, entry.evidenceId].map(text).join(' | ') + ' |'),
     '',
-    'Se muestran ' + Math.min(endpoints.length, limit) + ' de ' + endpoints.length + ' endpoints.',
+    'Se muestran ' + endpoints.length + ' de ' + store.endpointCount(session.id) + ' endpoints.',
     '',
     '### Estructuras JSON',
     '',
@@ -74,19 +75,23 @@ export function makeReport(store: EvidenceStore, sessionId?: string, limit = 100
     '### Configuración visible y datos de aplicación',
     '',
   ];
-  for (const [label, selected] of [
-    ['Configuración', fields.filter(field => configPath(field.path))],
-    ['Datos', fields.filter(field => !configPath(field.path) && field.path !== '$')],
-  ] as const) {
-    for (const field of selected.slice(0, Math.min(limit, 25))) {
-      lines.push('- ' + label + ' · ' + text(field.path) + ' · ' + text(field.types.join('/')) +
+  if (schemas.length > limit) lines.push('- Hay estructuras adicionales fuera del resumen.');
+  const fieldLimit = Math.min(limit, 25);
+  if (fieldsLimited) lines.push('- Inventario de rutas omitido al superar 600.000 filas indexadas.');
+  else for (const [label, configuration] of [['Configuración', true], ['Datos', false]] as const) {
+    const selected = read.schema({ sessionId: session.id }, fieldLimit + 1, 0, configuration);
+    for (const field of selected.slice(0, fieldLimit)) {
+      lines.push('- ' + label + ' · ' + text(field.path) + ' · ' + text(field.types.map(type => type.type).join('/')) +
         ' · ' + field.documents + ' documentos y ' + field.occurrences + ' apariciones · evidencia ' + text(field.evidenceId));
     }
+    if (selected.length > fieldLimit) lines.push('- Hay más rutas de ' + label.toLowerCase() + ' fuera del resumen.');
   }
-  if (fieldsLimited) lines.push('- El resumen alcanzó su límite de rutas agregadas.');
-  const javascript = store.javascript.search(session.id, { limit: Math.min(limit, 12) });
+  const work = read.javascriptWork(session.id, 4097, undefined, true);
+  const astLimited = work.sources > 4096 || work.bytes > 24 * 1024 ** 2;
+  const javascript = store.javascript.search(session.id, { limit: Math.min(limit, 12), distinctSources: true, issuesOnly: astLimited });
   lines.push('', '### Inteligencia de JavaScript', '',
     'Scripts y mapas procesados · ' + javascript.processed + ' de ' + javascript.total + '.');
+  if (astLimited) lines.push('Resumen AST omitido por presupuesto de fuentes o bytes.');
   if (javascript.pending) lines.push('Evidencias pendientes · ' + javascript.pending + ' · comando `js-analyze`.');
   for (const entry of javascript.observations) {
     const location = (entry.sourceIndex === null ? '' : 'fuente ' + entry.sourceIndex + ' · ') + entry.line + ':' + entry.column;
@@ -135,6 +140,7 @@ export function makeReport(store: EvidenceStore, sessionId?: string, limit = 100
       lines.push('- Mismo cuerpo en ' + group.endpoints + ' endpoints · ' + text(group.endpoint) + ' · ' +
         text(group.evidenceId) + ' · ' + text(group.otherEndpoint) + ' · ' + text(group.otherId));
     }
+    if (repetitions.length > limit || redundancy.length > limit) lines.push('- Hay más grupos de cuerpos repetidos.');
     lines.push('', '## Hipótesis', '', 'Las respuestas idénticas podrían corresponder a solicitudes redundantes. ' +
       'Los IDs anteriores permiten revisar el contexto de cada solicitud.');
   }
@@ -150,10 +156,11 @@ export function makeReport(store: EvidenceStore, sessionId?: string, limit = 100
     }
     if (diff.omitted) lines.push('', 'Cambios adicionales fuera del límite del informe · ' + diff.omitted);
   }
-  const confirmations = store.labResults(session.id);
+  const confirmations = read.labResults(session.id, limit + 1);
   if (confirmations.length) {
     lines.push('', '## Resultados confirmados en laboratorio', '');
-    for (const result of confirmations) lines.push('- ' + text(result.code) + ' · evidencia ' + text(result.evidenceId));
+    for (const result of confirmations.slice(0, limit)) lines.push('- ' + text(result.code) + ' · evidencia ' + text(result.evidenceId));
+    if (confirmations.length > limit) lines.push('- Hay comprobaciones adicionales de laboratorio.');
   }
   lines.push('',
     '### Registro trazable',

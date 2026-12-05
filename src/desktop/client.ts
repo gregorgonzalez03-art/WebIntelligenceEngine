@@ -9,7 +9,8 @@ import type { DesktopService } from './service.js';
 type Value<M extends DesktopMethod> = M extends 'copy' ? null : M extends 'saveReport' ? boolean : ReturnType<DesktopService['handlers'][M]>;
 export type DesktopAPI = { [M in DesktopMethod]: (input: Input<M>) => Promise<Result<Value<M>>> };
 
-type Request = { method: DesktopMethod; input: unknown } | { action: 'database'; path: string };
+type Request = { method: DesktopMethod; input: unknown } | { action: 'database'; path: string } |
+  { action: 'importReport'; input: unknown; markdown: string };
 
 export class BackendClient {
   readonly #child: ChildProcess;
@@ -35,7 +36,7 @@ export class BackendClient {
       }
     });
     const unavailable: Result<never> = { ok: false,
-      error: { code: 'BACKEND_OFFLINE', message: 'Comprueba que Node.js 24.15+ esté instalado en la ubicación estándar y reinicia WIE.' } };
+      error: { code: 'BACKEND_OFFLINE', message: 'No se pudo iniciar el motor Node 24.15+. Comprueba la distribución o vuelve a generar el paquete.' } };
     const ended = () => {
       this.#ready.resolve(unavailable);
       this.#exited.resolve();
@@ -50,6 +51,7 @@ export class BackendClient {
     const ready = await Promise.race([this.#ready.promise, delay(10_000, undefined, { ref: false })]);
     if (!ready) throw new WieError('BACKEND_TIMEOUT', 'El proceso local no respondió.');
     if (!ready.ok) throw new WieError(ready.error.code, ready.error.message);
+    return ready.value as { node: string; executable: string };
   }
 
   async request(request: Request) {

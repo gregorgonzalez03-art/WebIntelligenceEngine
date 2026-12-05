@@ -19,7 +19,7 @@ void app.whenReady().then(async () => {
 const lab = await startLab();
 const timeout = setTimeout(() => { process.stderr.write('Desktop smoke timed out.\n'); process.exitCode = 1; app.quit(); }, 55_000);
 try {
-  const window = await openDesktop(node, join(root, 'evidence'));
+  const { window } = await openDesktop(node, join(root, 'evidence'));
   const evaluate = <T>(code: string): Promise<T> => window.webContents.executeJavaScript(code);
   const call = async <M extends keyof DesktopAPI>(method: M, input: Parameters<DesktopAPI[M]>[0]) => {
     const result: Awaited<ReturnType<DesktopAPI[M]>> = await evaluate('window.wie[' + JSON.stringify(method) + '](' + JSON.stringify(input) + ')');
@@ -111,19 +111,23 @@ try {
   await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   await wait(() => evaluate<string>('document.getElementById("detail").textContent'), text => /<script/.test(text), 'HTML rendered as text');
   assert.equal(await evaluate('document.querySelectorAll("#detail script, #detail iframe, #detail img").length'), 0);
-  const viewerLimits = await evaluate<{ json: number; lines: number; passive: boolean; limited: boolean }>(`
-    import('wie://app/viewers.js').then(({ jsonViewer, sourceViewer }) => {
-      const tree = jsonViewer(JSON.stringify(Array.from({ length: 800 }, () => '<img src=ignored>')));
-      const source = sourceViewer(Array.from({ length: 220 }, () => 'const label = "<script>";').join('\\n'));
-      return {
-        json: tree.querySelectorAll('.json-node').length,
-        lines: source.querySelectorAll('.source-lines > div').length,
-        passive: !tree.querySelector('img') && !source.querySelector('script') && source.querySelector('.syntax') !== null,
-        limited: tree.textContent.includes('600 nodos'),
-      };
+  const viewerLimits = await evaluate<{ json: number; lines: number; passive: boolean; highlighted: boolean }>(`
+    Promise.all([import('wie://app/viewers.js'), import('wie://app/report-view.js')]).then(async ([viewers, reports]) => {
+      const tree = viewers.jsonViewer(async () => ({ ok: true, value: {
+        path: '$', type: 'array', next: 40, truncated: false, searchLimited: false, preview: null,
+        rows: Array.from({ length: 40 }, (_, i) => ({ key: String(i), type: 'string', preview: '<img src=ignored>' })),
+      } }));
+      const source = viewers.sourceViewer(async () => ({ ok: true, value: {
+        rows: Array.from({ length: 160 }, (_, i) => ({ line: i + 1, text: 'const label = "<script>";' })),
+      } }), 41);
+      const report = reports.inertMarkdown('# Review\\n<img src=ignored>\\n[x](javascript:alert(1))');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return { json: tree.querySelectorAll('.json-node').length, lines: source.querySelectorAll('.source-lines > div').length,
+        passive: !tree.querySelector('img') && !source.querySelector('script') && !report.querySelector('a,img,script') &&
+          report.textContent.includes('<img'), highlighted: source.querySelector('.selected-source-line').textContent.includes('41') };
     })
   `);
-  assert.deepEqual(viewerLimits, { json: 600, lines: 160, passive: true, limited: true });
+  assert.deepEqual(viewerLimits, { json: 41, lines: 160, passive: true, highlighted: true });
   assert.ok((await call('report', { sessionId: first.id })).markdown.includes(first.id));
   process.stdout.write(JSON.stringify({ electron: process.versions.electron, platform: process.platform,
     runs: [first, second].map(({ records, batches, analysisMs }) => ({ records, batches, analysisMs })),

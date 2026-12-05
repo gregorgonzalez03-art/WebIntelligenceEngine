@@ -247,7 +247,8 @@ test('MCP bounds comparisons, result bytes and cumulative work while preserving 
   assert.ok(compared.nextCursor);
   const nextCompared = await call(client, 'wie_compare', { beforeSessionId: first, afterSessionId: second, cursor: compared.nextCursor, limit: 1 });
   assert.notDeepEqual(compared.items, nextCompared.items);
-  await call(client, 'wie_compare', { beforeSessionId: first, afterSessionId: oversized }, 'WORKLOAD_LIMIT');
+  const largeComparison = await call(client, 'wie_compare', { beforeSessionId: first, afterSessionId: oversized });
+  assert.ok(largeComparison.items.some(row => row.kind === 'endpoint_newly_observed'));
 
   const limited = await call(client, 'wie_schema', { sessionId: first, limit: 25 });
   assert.equal(limited.truncation.output, true);

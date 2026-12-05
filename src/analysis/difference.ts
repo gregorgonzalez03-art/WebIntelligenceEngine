@@ -2,10 +2,11 @@ import type { Endpoint, EvidenceStore, Session, StructuralRow } from '../storage
 import { isJsonMime } from '../redaction/sanitize.js';
 import { configPath } from './intelligence.js';
 import { digest, type DataType } from './structure.js';
+import { WieError } from '../model.js';
 
 type Certainty = 'observed' | 'sample_only' | 'coverage_uncertain';
 
-interface Difference {
+export interface Difference {
   kind: string;
   certainty: Certainty;
   endpoint?: string;
@@ -55,7 +56,10 @@ function samples(store: EvidenceStore, id: string, endpoint: string) {
       current.unavailable = true;
       continue;
     }
-    if (!current.shapes.has(row.shape)) current.shapes.set(row.shape, row.id);
+    if (!current.shapes.has(row.shape)) {
+      if (current.shapes.size < 256) current.shapes.set(row.shape, row.id);
+      else { current.limited = true; limitedId ??= row.id; }
+    }
     for (const field of store.fieldDetails(row.id)) {
       let value = current.fields.get(field.path);
       if (!value && fieldTotal >= 4096) {
@@ -105,21 +109,54 @@ function witnesses<T>(a: Map<T, string>, b: Map<T, string>): string[] {
   return unique;
 }
 
+export const comparisonBudget = { records: 24_000, fields: 600_000 };
+
+interface Selection {
+  offset?: number;
+  filter?: (row: Difference) => boolean;
+  priority?: boolean;
+}
+
 export function compareSessions(store: EvidenceStore, beforeId: string, afterId: string, limit = 1000,
-    includeValueChange: (path: string, before: string[], after: string[]) => boolean = () => true) {
+    includeValueChange: (path: string, before: string[], after: string[]) => boolean = () => true, selection: Selection = {}) {
   const before = store.session(beforeId);
   const after = store.session(afterId);
+  const read = store.investigation();
+  const records = read.records(beforeId, comparisonBudget.records + 1);
+  const fields = read.fieldRows({ sessionId: beforeId }, comparisonBudget.fields + 1);
+  if (records > comparisonBudget.records || fields > comparisonBudget.fields ||
+      read.records(afterId, comparisonBudget.records - records + 1) > comparisonBudget.records - records ||
+      read.fieldRows({ sessionId: afterId }, comparisonBudget.fields - fields + 1) > comparisonBudget.fields - fields) {
+    throw new WieError('WORKLOAD_LIMIT', 'Selecciona dos muestras con hasta 24.000 evidencias y 600.000 filas de campos en total.');
+  }
   const entries: Difference[] = [];
+  const ranked = Array.from({ length: 8 }, () => [] as Difference[]);
+  const offset = selection.offset ?? 0;
   let total = 0;
+  let matches = 0;
   const emit = (entry: Difference) => {
     total++;
-    if (entries.length < limit) entries.push(entry);
+    if (selection.filter && !selection.filter(entry)) return;
+    matches++;
+    if (selection.priority) {
+      const rank = (entry.configuration ? 0 : 4) + (entry.kind === 'data_type_changed' ? 0 : 2) +
+        (entry.certainty === 'observed' ? 0 : 1);
+      const bucket = ranked[rank]!;
+      if (bucket.length < limit) bucket.push(entry);
+    } else if (matches > offset && entries.length < limit) entries.push(entry);
   };
-  const a = new Map(store.endpoints(beforeId).map(endpoint => [endpoint.key, endpoint]));
-  const b = new Map(store.endpoints(afterId).map(endpoint => [endpoint.key, endpoint]));
   const originsEqual = !unequal(new Set(before.origins), new Set(after.origins));
   const comparableSessions = originsEqual && !limited(before) && !limited(after);
-  const scopeIds = (session: string, origin: string) => store.search({ sessionId: session, limit: 1, url: origin + '/' }).map(row => row.id);
+  const scopeWitnesses = new Map<string, string[]>();
+  const scopeIds = (session: string, origin: string) => {
+    const key = session + '/' + origin;
+    let ids = scopeWitnesses.get(key);
+    if (!ids) {
+      ids = store.search({ sessionId: session, limit: 1, url: origin + '/' }).map(row => row.id);
+      scopeWitnesses.set(key, ids);
+    }
+    return ids;
+  };
 
   function absent(endpoint: Endpoint, presentBefore: boolean): void {
     const missing = presentBefore ? after : before;
@@ -132,9 +169,7 @@ export function compareSessions(store: EvidenceStore, beforeId: string, afterId:
     });
   }
 
-  for (const key of [...new Set([...a.keys(), ...b.keys()])].sort()) {
-    const left = a.get(key);
-    const right = b.get(key);
+  for (const { key, left, right } of store.comparisonEndpoints(beforeId, afterId)) {
     if (!left || !right) {
       if (left) absent(left, true);
       if (right) absent(right, false);
@@ -230,5 +265,6 @@ export function compareSessions(store: EvidenceStore, beforeId: string, afterId:
     coverageEntry('target_delivery_count_changed', key + ' · ' + (a?.records ?? 0) + ' → ' + (b?.records ?? 0),
       a ? [a.evidenceId] : [], b ? [b.evidenceId] : []);
   }
-  return { before: beforeId, after: afterId, entries, coverage, omitted: total - entries.length };
+  if (selection.priority) entries.push(...ranked.flat().slice(0, limit));
+  return { before: beforeId, after: afterId, entries, coverage, total, matches, omitted: total - entries.length };
 }

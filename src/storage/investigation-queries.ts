@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { configPath } from '../analysis/intelligence.js';
 import { digest, type DataType } from '../analysis/structure.js';
 
 const kinds = ['array', 'boolean', 'null', 'number', 'object', 'redacted', 'string'] as const satisfies readonly DataType[];
@@ -59,11 +60,13 @@ export class InvestigationQueries {
     return Number(this.db.prepare('SELECT count(*) AS n FROM (SELECT 1' + sql + ' LIMIT ?)').get(...args, stopAt)?.n);
   }
 
-  schema(scope: FieldScope, limit: number, offset: number) {
+  schema(scope: FieldScope, limit: number, offset: number, configuration?: boolean) {
     const { sql, args } = fieldQuery(scope);
+    if (configuration !== undefined) this.db.function('wie_configuration_path', { deterministic: true }, value => Number(configPath(String(value))));
+    const category = configuration === undefined ? '' : ' AND f.path<>\'$\' AND wie_configuration_path(f.path)=' + Number(configuration);
     const witnesses = kinds.map((kind, i) => `min(CASE WHEN instr(f.kinds, '"${kind}"')>0 THEN e.id END) AS t${i}`);
     const rows = this.db.prepare('SELECT f.path,count(*) AS documents,sum(f.occurrences) AS occurrences,' +
-      'min(e.id) AS evidence_id,max(e.fields_limited) AS partial,' + witnesses.join(',') + sql +
+      'min(e.id) AS evidence_id,max(e.fields_limited) AS partial,' + witnesses.join(',') + sql + category +
       ' GROUP BY f.path ORDER BY f.path LIMIT ? OFFSET ?').all(...args, limit, offset);
     return rows.map(row => ({ path: String(row.path), documents: Number(row.documents), occurrences: Number(row.occurrences),
       evidenceId: String(row.evidence_id), partial: Boolean(row.partial),
@@ -71,12 +74,12 @@ export class InvestigationQueries {
     }));
   }
 
-  javascriptWork(sessionId: string, stopAt: number, evidenceId?: string) {
+  javascriptWork(sessionId: string, stopAt: number, evidenceId?: string, distinctSources = false) {
     const scope = evidenceId === undefined ? [sessionId, stopAt] : [sessionId, evidenceId, stopAt];
     const rows = this.db.prepare([
       'SELECT count(*) AS sources,coalesce(sum(bytes),0) AS bytes FROM (SELECT length(CAST(i.observations AS BLOB)) AS bytes',
       'FROM evidence e CROSS JOIN js_sources s ON s.evidence_id=e.id LEFT JOIN js_inputs i ON i.hash=s.input_hash',
-      'WHERE e.session_id=? AND e.js_kind IS NOT NULL', evidenceId === undefined ? '' : 'AND e.id=?', 'LIMIT ?)',
+      'WHERE e.session_id=? AND e.js_kind IS NOT NULL', evidenceId === undefined ? '' : 'AND e.id=?', distinctSources ? 'GROUP BY s.input_hash,e.origin' : '', 'LIMIT ?)',
     ].join(' ')).get(...scope);
     return { sources: Number(rows?.sources), bytes: Number(rows?.bytes) };
   }

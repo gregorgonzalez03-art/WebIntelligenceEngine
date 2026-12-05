@@ -1,3 +1,15 @@
+# Web Intelligence Engine · hito 6B final
+
+Fecha de verificación 2026-12-05. Base `wie-phase6b-local` en `1a6deba`.
+
+- WIE compara y pagina capturas grandes con tipos concretos, diferencias estructurales, cambios sanitizados y testigos. Descubrimientos agrupa los cambios visibles y cruces entre motores. La búsqueda unificada, el orden SQL, los visores paginados y los informes se ejecutan localmente sobre SQLite v4.
+- Investigación IA conserva los tres preajustes, la revisión explícita y el traspaso manual. WIE importa el resultado sin ejecutarlo y permite guardarlo como Markdown. Las bases de investigaciones anteriores conservan sus evidencias e IDs.
+- La ejecución directa sigue deshabilitada. El perfil sintético fue rechazado por el backend sin elevación de Codex 0.174.0 con `Restricted read-only access requires the elevated Windows sandbox backend`. Falta verificar un perfil de producción y el conjunto efectivo de capacidades del anfitrión. El hito con ejecución integrada queda incompleto.
+- Distribuciones verificadas: `dist/WIE-0.1.0-win-x64-portable-6b-release` y `dist/WIE-0.1.0-win-x64-setup-6b-release.exe`. El portable abrió fuera del repositorio sin Node en PATH. El instalador superó la instalación, reinstalación de la misma versión y desinstalación en una ruta temporal, con SQLite conservado. Ambos artefactos carecen de firma de WIE.
+- La regresión de Windows pasó 35 de 35. El benchmark recorrió 276 cambios en 12 páginas para cada tamaño de 1.000, 5.000 y 10.000 evidencias. Los tiempos medidos, artefactos y pasos de verificación figuran en TESTING.md. Los comandos de distribución están en README.md. Se utilizaron exclusivamente fixtures locales, sin llamadas a modelos ni telemetría de tokens.
+
+---
+
 # Web Intelligence Engine · estado del hito 6A
 
 Fecha de actualización: 2026-12-03. Proyecto TypeScript local para Windows. El hito 6A parte del tag verificado `wie-phase5` en `7a00c90`.
