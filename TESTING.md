@@ -1,6 +1,43 @@
 # Acceptance tests
 Use a deterministic loopback laboratory with HTML, JSON, JS, delayed responses, WebSocket messages, a redirect, a deliberately oversized body, synthetic sensitive values and irrelevant assets. Test origin filtering, redaction before persistence, body limits, search accuracy, evidence traceability and graceful shutdown. Verify known expected records and explicitly report unsupported or missed events. Test malformed JSON and interrupted requests. Reports must cite evidence IDs and distinguish facts from hypotheses. Run typecheck and automated tests; do not claim Windows compatibility until verified on Windows. No external targets needed for acceptance.
 
+## Aceptación del hito 7A
+
+`tests/phase07a.test.ts` usa un cliente stdio y una base local con copias del mismo catálogo, una muestra sin revisión y una sesión excluida. Prueba los nombres, tipos, apariciones y testigos publicados, y bloquea ejemplos sintéticos de credenciales, datos personales, rutas dinámicas y solicitudes malformadas. Comprueba el límite exacto de 8.192 puntos de código, el archivo aprobado y la entrada UTF-8 de Codex. El smoke de Electron verifica el contador, el rechazo IPC, la selección por evidencia y la vista previa durante una captura de loopback real.
+
+```powershell
+npm.cmd run desktop:build
+node --test dist/tests/phase07a.test.js
+npm.cmd run desktop:smoke
+npm.cmd run typecheck
+npm.cmd test
+```
+
+Para comparar con 6B desde el árbol de trabajo actual, crea una copia de compilación local del checkpoint. Las rutas bajo `dist` están excluidas de Git.
+
+```powershell
+git archive --format=zip --output=dist/wie6b.zip wie-phase6b-final
+Expand-Archive -LiteralPath dist/wie6b.zip -DestinationPath dist/wie6b-src
+node node_modules/typescript/bin/tsc -p dist/wie6b-src/tsconfig.json --outDir dist/wie6b-build
+$env:WIE_PHASE7A_BASELINE = (Resolve-Path dist/wie6b-build/src).Path
+node --test dist/tests/phase07a.test.js
+Remove-Item Env:WIE_PHASE7A_BASELINE
+```
+
+La prueba comparativa demanda el mismo conjunto de 14 etiquetas técnicas, inicia con `wie_brief`, amplía la consulta si faltan el esquema o JavaScript revisados y termina verificando un testigo. Cada ejecución usa 64 unidades y un máximo de 49.152 bytes. Se suman los bytes UTF-8 de los resultados MCP serializados, con ambas representaciones y sin las envolturas JSON-RPC.
+
+| Medición del cliente determinista | 6B (`b0cb81e`) | 7A |
+| --- | ---: | ---: |
+| Etiquetas técnicas solicitadas que llegaron al cliente | 0 de 14 | 14 de 14 |
+| Bytes de resultados serializados | 32.000 | 7.250 |
+| Consultas exitosas | 6 | 2 |
+| Filas de campo repetidas en los resultados | 10 | 0 |
+| Repeticiones de etiquetas solicitadas | 0 | 2 |
+
+En 7A, las dos etiquetas que reaparecieron corresponden a la comprobación final del testigo. En 6B, el cliente recibió filas estructurales con etiquetas ocultas. Estas mediciones describen consultas y bytes del cliente. El laboratorio no llama a un modelo ni mide tokens.
+
+Resultados del 8 de diciembre de 2026 en Windows con Node 24.15.0. La ejecución enfocada del A/B pasó 2 de 2. El typecheck pasó y la regresión final pasó 37 de 37, incluidas las tres integraciones de Chromium. El smoke de Electron 45.6.0 pasó fuera del sandbox de comandos, con cuatro evidencias de la sesión de catálogo y 8.192 caracteres verificados. El primer intento del smoke encontró una restricción ACL de Electron dentro del sandbox de comandos.
+
 ## Aceptación del hito 2
 
 Ejecuta `npm.cmd run typecheck` y `npm.cmd test` en Windows con el Chromium fijado. La suite debe comprobar una base creada con el esquema v1, la conservación de IDs, la recuperación de una sesión cuyo propietario terminó, los presupuestos y la estabilidad de páginas mientras se insertan nuevos registros.

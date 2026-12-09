@@ -5,7 +5,7 @@ import type { Session } from '../../storage/evidence-store.js';
 import { externalReports } from './report-view.js';
 import { jsonViewer, sourceViewer } from './viewers.js';
 import { button, code, date, disclosure, element, formatted, input, json, label, muted, panel, select, table, tag } from './elements.js';
-import { activeJob, captureControls, jobContents, researchControls, selectionKey, selectionLabel, value, type WorkflowState } from './workflows.js';
+import { activeJob, captureControls, jobContents, researchControls, selectionKey, selectionKind, selectionLabel, value, type WorkflowState } from './workflows.js';
 
 declare global { interface Window { wie: DesktopAPI } }
 const api = window.wie;
@@ -175,14 +175,37 @@ function showEvidence(session: string, id: string, line?: number, sourceIndex?: 
   chrome(muted('Cargando evidencia…'));
   void value(api.evidence({ sessionId: session, evidenceId: id })).then(result => {
     if (sequence !== detailId) return;
-    const { meta, body, fields, eligible } = result;
+    const { meta, body, fields, eligible, restricted, unavailable } = result;
+    const eligibility = {
+      name: 'Nombre indexado en un contexto técnico reconocido',
+      route: 'Etiqueta de una respuesta JSON observada',
+      javascript: 'Referencia reconocida en el análisis AST guardado',
+      scalar: 'Booleano o número único verificado en esta evidencia',
+    };
     const checks = element('div', 'checks');
     function showChoices() {
       checks.replaceChildren();
-      if (!eligible.length) { checks.append(muted('No hay rutas estructurales ni escalares elegibles en esta evidencia.')); return; }
+      checks.append(muted(eligible.length + ' elegibles · ' +
+        eligible.filter(item => scope.selections.has(selectionKey(item))).length + ' seleccionados en esta evidencia · ' +
+        scope.selections.size + '/32 en la investigación'));
+      if (!eligible.length) return;
       if (!scope.sessions.includes(session)) {
         checks.append(button('Agregar sesión a la investigación IA', () => { addScope(session); showChoices(); }));
         return;
+      }
+      function changed() {
+        scope.research = null;
+        showChoices();
+        if (current === 'Investigación IA') render();
+      }
+      for (const kind of ['route', 'name', 'javascript'] as const) {
+        const group = eligible.filter(item => item.kind === kind && !scope.selections.has(selectionKey(item)));
+        if (!group.length || group.length + scope.selections.size > 32) continue;
+        checks.append(button('Marcar revisados · ' + selectionKind[kind] + ' (' + group.length + ')', () => {
+          if (group.length + scope.selections.size > 32) return;
+          for (const item of group) scope.selections.set(selectionKey(item), item);
+          changed();
+        }));
       }
       for (const item of eligible) {
         const key = selectionKey(item);
@@ -192,10 +215,10 @@ function showEvidence(session: string, id: string, line?: number, sourceIndex?: 
         check.addEventListener('change', () => {
           if (check.checked && scope.selections.size >= 32) { check.checked = false; message('Se admiten hasta 32 divulgaciones.', true); return; }
           if (check.checked) scope.selections.set(key, item); else scope.selections.delete(key);
-          scope.research = null;
-          if (current === 'Investigación IA') render();
+          changed();
         });
-        checks.append(element('label', '', check, code(selectionLabel(item)), item.kind === 'scalar' ? 'Valor escalar' : 'Ruta estructural'));
+        checks.append(element('label', '', check, code(selectionLabel(item)), eligibility[item.kind] +
+          (item.types ? ' · ' + item.types.join(', ') + ' · ' + item.occurrences + ' apariciones' : '')));
       }
     }
     showChoices();
@@ -212,7 +235,11 @@ function showEvidence(session: string, id: string, line?: number, sourceIndex?: 
           element('div', '', element('pre', '', body), result.bodyLimited && muted('Vista previa limitada a 32 KiB.'))),
       disclosure('Campos indexados (' + fields.length + ')', table(fields, [['Ruta', row => code(row.path)],
         ['Tipos', row => row.types.join(', ')], ['Apariciones', row => row.occurrences]])),
-      panel('Divulgación para IA', muted('Los elementos marcados se incluirán en la revisión del alcance. La autorización final se realiza en Investigación IA.'), checks));
+      panel('Divulgación para IA', muted('Revisa los candidatos en esta evidencia antes de marcarlos. Investigación IA muestra el alcance y el objetivo para la autorización final.'), checks,
+        ...(restricted.length ? [disclosure('Restringidos (' + restricted.length + ')', table(restricted, [
+          ['Tipo', row => selectionKind[row.kind]], ['Candidato local', row => code(row.path)], ['Motivo', row => row.reason],
+        ]))] : []),
+        ...unavailable.map(row => muted(selectionKind[row.kind] + ' · ' + row.reason))));
   }).catch(error => {
     if (sequence === detailId) chrome(element('p', 'error', error instanceof Error ? error.message : 'No se pudo leer la evidencia.'));
   });

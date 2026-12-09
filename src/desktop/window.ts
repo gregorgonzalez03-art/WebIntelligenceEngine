@@ -6,6 +6,7 @@ import { WieError } from '../model.js';
 import { BackendClient } from './client.js';
 import { maxImportBytes } from './report-limits.js';
 import { desktopSchemas, failed, validate, type DesktopMethod } from './contracts.js';
+import { objectiveLimit, objectiveTooLong } from './ui/objective.js';
 
 const origin = 'wie://app';
 const documentUrl = origin + '/index.html';
@@ -17,6 +18,7 @@ const assets = new Map<string, [string, string]>([
   ['/renderer.js', ['renderer.js', 'text/javascript; charset=utf-8']],
   ['/elements.js', ['elements.js', 'text/javascript; charset=utf-8']],
   ['/workflows.js', ['workflows.js', 'text/javascript; charset=utf-8']],
+  ['/objective.js', ['objective.js', 'text/javascript; charset=utf-8']],
   ['/viewers.js', ['viewers.js', 'text/javascript; charset=utf-8']],
   ['/report-view.js', ['report-view.js', 'text/javascript; charset=utf-8']],
 ]);
@@ -73,7 +75,13 @@ export async function openDesktop(node: string, data?: string) {
     ipcMain.handle('wie:' + method, async (event, input: unknown) => {
       try {
         if (!trustedSender(id, event)) throw new WieError('IPC_DENIED', 'Origen de la operación rechazado.');
-        if (Buffer.byteLength(JSON.stringify(input) ?? '') > 24 * 1024) throw new WieError('INVALID_ARGUMENTS', 'Solicitud demasiado grande.');
+        if (method === 'research' && input && typeof input === 'object' && 'objective' in input &&
+            typeof input.objective === 'string' && objectiveTooLong(input.objective)) {
+          throw new WieError('INVALID_OBJECTIVE', 'El objetivo admite hasta ' + objectiveLimit + ' caracteres Unicode.');
+        }
+        if (Buffer.byteLength(JSON.stringify(input) ?? '') > (method === 'research' ? 48 : 24) * 1024) {
+          throw new WieError('INVALID_ARGUMENTS', 'Solicitud demasiado grande.');
+        }
         validate(method, input);
         if (method === 'database') {
           const choice = await dialog.showOpenDialog(window, { title: 'Abrir base local WIE v4', properties: ['openFile'],

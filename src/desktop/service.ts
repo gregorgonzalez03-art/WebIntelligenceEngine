@@ -189,9 +189,10 @@ export class DesktopService {
       const meta = findEvidence(store, sessionId, evidenceId);
       const body = store.investigation().bodyPreview(sessionId, evidenceId, bodyPreviewBytes);
       const fields = store.fieldDetails(evidenceId).map(({ values: _values, ...field }) => field);
+      const review = reviewCandidates(store, sessionId, evidenceId);
       return { meta, body, sourceKind: javascriptKind({ url: meta.url, type: meta.type, mime: meta.mime ?? '', resource: meta.resource ?? '' }),
         jsonAvailable: Boolean(meta.shape || fields.length || /json/i.test(meta.mime ?? '')), bodyLimited: body !== null && meta.body_bytes > bodyPreviewBytes, fields,
-        eligible: reviewCandidates(store, sessionId, evidenceId) };
+        ...review };
     }),
     jsonBranch: (input: Validated<'jsonBranch'>) => this.#read(store => jsonBranch(store, input)),
     sourceSegment: (input: Validated<'sourceSegment'>) => this.#read(store => sourceSegment(store, input)),

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app } from 'electron';
 import { startLab } from './server.js';
+import { catalogPath } from './catalog-fixture.js';
+import { codexInvocation } from '../src/desktop/codex-handoff.js';
 import type { DesktopAPI } from '../src/desktop/client.js';
 import type { Job } from '../src/desktop/jobs.js';
 import { openDesktop } from '../src/desktop/window.js';
@@ -47,9 +49,9 @@ try {
     assert.ok(job?.sessionId);
     return job as Job & { sessionId: string };
   }
-  async function complete(path: string) {
+  async function complete(path: string, endpoint = '/api/deep-config') {
     const job = await start(path);
-    const data = await wait(() => call('network', { sessionId: job.sessionId, url: lab.origin + '/api/deep-config' }),
+    const data = await wait(() => call('network', { sessionId: job.sessionId, url: lab.origin + endpoint }),
       result => result.rows.some(row => row.state === 'captured'), 'network capture');
     await call('stop', { jobId: job.id, cancel: false });
     const finished = await wait(() => call('job', {}), item => item?.id === job.id && item.phase === 'complete', 'preparation');
@@ -65,6 +67,7 @@ try {
 
   const first = await complete('/phase02/a');
   const second = await complete('/phase02/b');
+  const catalog = await complete('/phase07-catalog', catalogPath);
   const cancelled = await start('/');
   await call('stop', { jobId: cancelled.id, cancel: true });
   await wait(() => call('job', {}), item => item?.id === cancelled.id && item.phase === 'cancelled', 'cancel capture');
@@ -129,9 +132,52 @@ try {
   `);
   assert.deepEqual(viewerLimits, { json: 41, lines: 160, passive: true, highlighted: true });
   assert.ok((await call('report', { sessionId: first.id })).markdown.includes(first.id));
+  await evaluate('document.getElementById("session-context").value=' + JSON.stringify(catalog.id) +
+    ';document.getElementById("session-context").dispatchEvent(new Event("change"))');
+  await navigate('Red');
+  await evaluate('document.querySelector(' + JSON.stringify('[aria-label="Abrir evidencia ' + catalog.evidence + '"]') + ').click()');
+  await wait(() => evaluate<string>('document.getElementById("detail").textContent'), text => text.includes('Restringidos'), 'catalog disclosure');
+  await evaluate(`
+    const detail = document.getElementById('detail');
+    const clickText = text => [...detail.querySelectorAll('button')].find(node => node.textContent.startsWith(text)).click();
+    clickText('Agregar sesión');
+    clickText('Marcar revisados · Ruta API');
+    clickText('Marcar revisados · Ruta JSON');
+  `);
+  await navigate('Investigación IA');
+  const objective = Array.from(('  ¿Cómo filtra el catálogo?\n\tEspañol · العربية · 中文 · 👩🏽‍💻 “fin”\n').repeat(210)).slice(0, 8192).join('');
+  async function enterObjective(text: string) {
+    return evaluate<string>(`(() => {
+      const field = document.getElementById('research-objective');
+      field.value = ${JSON.stringify(text)};
+      field.dispatchEvent(new Event('input'));
+      return document.getElementById('research-objective-count').textContent;
+    })()`);
+  }
+  assert.match(await enterObjective(objective + '語'), /8193 \/ 8192.*Reduce/);
+  const huge = await evaluate<{ error: { code: string } }>('window.wie.research(' + JSON.stringify({
+    sessionIds: [catalog.id], objective: '🎉'.repeat(8193),
+  }) + ')');
+  assert.equal(huge.error.code, 'INVALID_OBJECTIVE');
+  assert.match(await enterObjective(objective), /^8192 \/ 8192/);
+  await evaluate('[...document.querySelectorAll("button")].find(node => node.textContent==="Generar brief local").click()');
+  await wait(() => evaluate<string>('document.getElementById("workspace").textContent'), text => text.includes('Objetivo completo'), 'objective preview');
+  assert.equal(await evaluate(`[...document.querySelectorAll('#workspace pre')].find(node => node.previousElementSibling?.textContent === 'Objetivo completo').textContent`), objective);
+  await evaluate(`document.getElementById('handoff-approved').click();
+    [...document.querySelectorAll('button')].find(node => node.textContent === 'Autorizar y habilitar copia').click();`);
+  await wait(() => evaluate<string>('document.getElementById("workspace").textContent'), text => text.includes('Copiar invocación de Codex'), 'explicit approval');
+  const evidenceRoot = join(root, 'evidence');
+  const payload = readdirSync(evidenceRoot).filter(name => name.startsWith('traspaso-'))
+    .map(name => readFileSync(join(evidenceRoot, name))).find(data => JSON.parse(data.toString()).objective === objective);
+  assert.ok(payload);
+  const prompt = await evaluate<string>(`[...document.querySelectorAll('#workspace details')].find(item =>
+    item.querySelector('summary')?.textContent === 'Texto enviado a Codex').querySelector('pre').textContent`);
+  assert.ok(prompt.endsWith('\n' + objective));
+  assert.equal(codexInvocation(payload, 'exec').input!.toString(), prompt);
   process.stdout.write(JSON.stringify({ electron: process.versions.electron, platform: process.platform,
     runs: [first, second].map(({ records, batches, analysisMs }) => ({ records, batches, analysisMs })),
-    cancelled: true, codexVerified, briefBytes: research.briefBytes, briefMs: research.elapsedMs }) + '\n');
+    cancelled: true, codexVerified, briefBytes: research.briefBytes, briefMs: research.elapsedMs,
+    objectiveCharacters: Array.from(objective).length, catalogRecords: catalog.records }) + '\n');
 } catch (error) {
   process.stderr.write(String(error) + '\n');
   process.exitCode = 1;

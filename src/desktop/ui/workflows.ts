@@ -3,6 +3,7 @@ import type { Input } from '../contracts.js';
 import type { Job } from '../jobs.js';
 import type { Disclosure, ReviewSelection } from '../../mcp/review.js';
 import { button, code, disclosure, element, formatted, input, json, label, muted, panel, select, tag } from './elements.js';
+import { objectiveLength, objectiveLimit } from './objective.js';
 
 const presets = {
   rápida: ['5', '2500', '32', '24576'],
@@ -103,14 +104,28 @@ export function selectionLabel(item: Disclosure) {
   return item.kind === 'scalar' ? item.path + ' = ' + String(item.value) : item.path;
 }
 
+export const selectionKind: Record<Disclosure['kind'], string> = {
+  name: 'Ruta JSON', scalar: 'Valor escalar', route: 'Ruta API', javascript: 'Referencia JavaScript',
+};
+
 export function researchControls(api: DesktopAPI, actions: WorkflowActions, state: WorkflowState,
     rerender: () => void, openReference: (sessionId: string, evidenceId: string) => void) {
   const objective = element('textarea');
   objective.placeholder = 'Describe la pregunta que quieres investigar';
   objective.value = state.objective;
   objective.id = 'research-objective';
-  objective.maxLength = 1000;
-  objective.addEventListener('input', () => { state.objective = objective.value; invalidate(); });
+  const counter = element('small');
+  counter.id = 'research-objective-count';
+  counter.setAttribute('aria-live', 'polite');
+  objective.setAttribute('aria-describedby', counter.id);
+  function countObjective() {
+    const count = objectiveLength(state.objective);
+    counter.textContent = count + ' / ' + objectiveLimit + ' caracteres Unicode' +
+      (count > objectiveLimit ? ' · Reduce el objetivo antes de continuar.' : '');
+    objective.setAttribute('aria-invalid', String(count > objectiveLimit));
+  }
+  countObjective();
+  objective.addEventListener('input', () => { state.objective = objective.value; countObjective(); invalidate(); });
   function budget(key: 'maxItems' | 'maxBytes' | 'units' | 'bytes') {
     const control = input('', state[key], 'number');
     control.addEventListener('input', () => { state[key] = control.value; invalidate(); });
@@ -133,7 +148,7 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
       rerender();
     })));
   const transfer = [...state.selections.values()].map(item => element('div', 'row',
-    code(selectionLabel(item)), button(item.evidenceId.slice(0, 8), () => openReference(item.sessionId, item.evidenceId), 'link'),
+    tag(selectionKind[item.kind]), code(selectionLabel(item)), button(item.evidenceId.slice(0, 8), () => openReference(item.sessionId, item.evidenceId), 'link'),
     button('Quitar', () => { state.selections.delete(selectionKey(item)); state.research = null; rerender(); })));
   const prepare = button('Preparar análisis de las sesiones', () => actions.run(async () => {
     invalidate();
@@ -141,12 +156,13 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
   }));
   const view = button('Generar brief local', () => actions.run(async () => {
     invalidate();
+    if (objectiveLength(state.objective) > objectiveLimit) throw new Error('El objetivo admite hasta ' + objectiveLimit + ' caracteres Unicode.');
     const requestRevision = revision;
     const request: Input<'research'> = {
       sessionIds: state.sessions, objective: state.objective, maxItems: Number(state.maxItems), maxBytes: Number(state.maxBytes),
       queryUnits: Number(state.units), resultBytes: Number(state.bytes),
       preset: ({ rápida: 'quick', equilibrada: 'balanced', profunda: 'deep' } as const)[presetName() as keyof typeof presets] ?? 'custom',
-      selections: [...state.selections.values()].map(({ value: _value, ...item }) => item),
+      selections: [...state.selections.values()].map(({ sessionId, evidenceId, kind, path }) => ({ sessionId, evidenceId, kind, path })),
     };
     view.disabled = prepare.disabled = true;
     output.append(muted('Preparando las sesiones finalizadas y el brief local…'));
@@ -189,13 +205,14 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
     check.addEventListener('change', () => { authorize.disabled = !check.checked; });
     controls.append(authorize);
     output.append(panel('Revisión del envío', muted(result.briefBytes + ' bytes · ' + result.elapsedMs + ' ms de preparación local'),
+      element('h3', '', 'Objetivo completo'), element('pre', '', result.objective),
       muted('En el brief, esquema muestra completos y parciales. JS muestra total, pendientes e incompletos. Seguridad muestra total, pendientes y cobertura incompleta. Los grupos usan posiciones de sesión desde 1.'),
       ...result.brief.groups.map(group => disclosure(group.section, json(group.data))),
       muted('Brechas: ' + (result.brief.missing.join(', ') || 'ninguna registrada') +
         ' · Secciones limitadas: ' + (result.brief.budget.limitedSections.join(', ') || 'ninguna')),
       disclosure('Brief completo (JSON)', json(result.brief)),
-      disclosure('Campos adicionales autorizables para MCP', result.disclosures.length ? json(result.disclosures) : muted('Sin divulgaciones adicionales.')),
-      disclosure('Configuración y texto de la invocación', element('pre', '', result.commands.config + '\n\n' + result.commands.prompt)),
+      disclosure('Alcance exacto de la divulgación adicional por MCP', result.disclosures.length ? json(result.disclosures) : muted('Sin divulgaciones adicionales.')),
+      disclosure('Texto enviado a Codex', element('pre', '', result.prompt)),
       element('div', 'checks', element('label', '', check, 'Revisé el alcance, el objetivo y la divulgación de esta investigación.')),
       controls));
   }
@@ -225,7 +242,7 @@ export function researchControls(api: DesktopAPI, actions: WorkflowActions, stat
   return element('div', 'stack', panel('Alcance de la investigación', muted('Agrega sesiones desde Sesiones o desde el selector superior. La primera sirve de base para las comparaciones. Se preparan las sesiones finalizadas.'),
     ...(scoped.length ? scoped : [muted('No hay sesiones autorizadas.')]), prepare),
   panel('Objetivo y presupuesto', muted('Los presupuestos internos limitan los datos y consultas de WIE. El consumo de tokens de OpenAI depende de la ejecución en Codex.'),
-    element('div', 'form-row', label('Objetivo', objective, true)),
+    element('div', 'form-row', label('Objetivo', objective, true)), counter,
     label('Preajuste', presetControl()),
     disclosure('Presupuestos avanzados', element('div', 'form-row', label('Grupos (1–24)', budget('maxItems')), label('Brief (2304–3300 bytes)', budget('maxBytes')),
       label('Unidades MCP (16–192)', budget('units')), label('Salida MCP (8192–262144 bytes)', budget('bytes')))), view),

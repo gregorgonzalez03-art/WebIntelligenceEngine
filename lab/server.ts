@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { WieError } from '../src/model.js';
 import { serveSecurityFixture } from './security-fixtures.js';
+import { catalogBody, catalogPath, catalogScript } from './catalog-fixture.js';
 
 const oversized = 'LAB_LIMIT_PAYLOAD_' + 'x'.repeat(192 * 1024);
 const compressed = gzipSync(oversized);
@@ -125,6 +126,11 @@ export async function startLab(port = 0): Promise<Lab> {
     const variant = (req.headers.cookie ?? '').includes('wie_lab_variant=b') ? 'b' : 'a';
     res.setHeader('Cache-Control', 'no-store');
     switch (path) {
+      case '/phase07-catalog':
+        send(res, 'text/html', '<!doctype html><title>Catalog fixture</title><script src="/phase07-catalog.js" defer></script>');
+        break;
+      case '/phase07-catalog.js': send(res, 'application/javascript', catalogScript); break;
+      case catalogPath: send(res, 'application/json', catalogBody); break;
       case '/':
         res.setHeader('Set-Cookie', 'lab_session=lab_cookie_secret_49; HttpOnly; SameSite=Strict; Path=/');
         send(res, 'text/html; charset=utf-8',

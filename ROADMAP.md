@@ -5,6 +5,7 @@
 4. Passive security and privacy checks, authorized lab validation.
 5. Read-only MCP integration with bounded sanitized evidence, prompt injection defenses.
 6. Desktop UI, Windows packaging and performance tests.
+7. 7A · Integridad del objetivo, revisión contextual de metadatos y eficiencia del brief para WIE 0.2.0.
 Do not start later milestones until the current acceptance tests pass or blockers are documented.
 
 ## Cierre de 6B

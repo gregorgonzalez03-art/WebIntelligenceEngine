@@ -42,12 +42,15 @@ export function registerTools(server: Server, investigation: Investigation, limi
   const cursors = new Map<string, { scope: string; position: Position }>();
   const views = new Map<string, View>();
   const reserve = limits.queryUnits >= 32 ? 8 : 0;
+  const byteReserve = limits.resultBytes >= 32 * 1024 ? 4096 : 0;
+  const verification = (name: string) => name === 'wie_evidence' || name === 'wie_coverage';
   let units = 0;
   let returnedBytes = 0;
   const remaining = () => ({
     queryUnitsRemaining: Math.max(0, limits.queryUnits - units),
     resultBytesRemaining: Math.max(0, limits.resultBytes - returnedBytes),
     verificationUnitsReserved: Math.min(reserve, Math.max(0, limits.queryUnits - units)),
+    verificationBytesReserved: Math.min(byteReserve, Math.max(0, limits.resultBytes - returnedBytes)),
   });
   const exhausted = (message: string) => result({ error: { code: 'QUERY_BUDGET', message }, connectionBudget: remaining() }, true);
 
@@ -95,18 +98,21 @@ export function registerTools(server: Server, investigation: Investigation, limi
           truncation: { page: Boolean(view.hasMore), output: outputLimited, workload: offsetLimited,
             details: Boolean(view.detailsLimited) }, connectionBudget: budget };
         output = result(data);
-        const available = budget.resultBytesRemaining;
+        const available = Math.max(0, budget.resultBytesRemaining - (verification(name) ? 0 : byteReserve));
+        const total = budget.resultBytesRemaining;
         for (let attempt = 0; attempt < 4; attempt++) {
-          const next = Math.max(0, available - Buffer.byteLength(JSON.stringify(output)));
-          if (next === budget.resultBytesRemaining) break;
+          const next = Math.max(0, total - Buffer.byteLength(JSON.stringify(output)));
+          const reserved = Math.min(byteReserve, next);
+          if (next === budget.resultBytesRemaining && reserved === budget.verificationBytesReserved) break;
           budget.resultBytesRemaining = next;
+          budget.verificationBytesReserved = reserved;
           output = result(data);
         }
         const bytes = Buffer.byteLength(JSON.stringify(output));
         if (bytes <= maxResultBytes) {
           if (bytes > available) {
             if (rows.length) { rows.pop(); continue; }
-            return exhausted('Connection result budget exhausted.');
+            return exhausted(verification(name) ? 'Connection result budget exhausted.' : 'Connection result budget exhausted outside the verification reserve.');
           }
           returnedBytes += bytes;
           break;
@@ -139,7 +145,7 @@ export function registerTools(server: Server, investigation: Investigation, limi
   register('wie_compare', 'Compare two permitted capture samples, returning evidence on both sides.', 16,
     { beforeSessionId: identifier, afterSessionId: identifier, ...page },
     (input, offset) => investigation.compare(input.beforeSessionId, input.afterSessionId, input.limit, Number(offset ?? 0)));
-  register('wie_evidence', 'Return minimized evidence, approved scalar observations and linked laboratory results.', 1,
+  register('wie_evidence', 'Verify an evidence ID. Returns approved structure, scalars or JavaScript references and laboratory results.', 1,
     { ...session, evidenceId: identifier, ...page },
     (input, offset) => investigation.evidence(input.sessionId, input.evidenceId, input.limit, Number(offset ?? 0)));
   register('wie_coverage', 'Review capture omissions, targets, incomplete analysis or laboratory proof coverage.', 4,
@@ -147,14 +153,15 @@ export function registerTools(server: Server, investigation: Investigation, limi
     (input, offset) => investigation.coverage(input.sessionId, input.section, input.limit, Number(offset ?? 0)));
   register('wie_brief', 'Start here. Read a compact evidence-linked investigation brief. The first session is the comparison baseline. ' +
     'Counts per session: schema [complete, partial], js [total, pending, incomplete], security [total, pending, incomplete coverage]. ' +
-    'Groups use one-based session indexes. Use targeted follow-ups only when needed.', 12, briefShape, input => {
+    'Reviewed schema fields are [path, types, occurrences per evidence]. Reviewed JavaScript labels are kind:label from the stored AST; config_object is a naming heuristic. ' +
+    'Groups use one-based session indexes. Reuse witnesses and references for targeted follow-ups.', 12, briefShape, input => {
     const summary = investigation.brief(input);
     return { summary, detailsLimited: summary.missing.length > 0 || summary.budget.limitedSections.length > 0 };
   });
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...registrations.values()].map(entry => entry.tool) }));
   server.setRequestHandler(CallToolRequestSchema, request => {
-    const ceiling = limits.queryUnits - (['wie_evidence', 'wie_coverage'].includes(request.params.name) ? 0 : reserve);
+    const ceiling = limits.queryUnits - (verification(request.params.name) ? 0 : reserve);
     if (units >= ceiling) return exhausted('Connection query budget exhausted for this tool.');
     const tool = registrations.get(request.params.name);
     if (!tool) {

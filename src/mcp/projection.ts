@@ -82,7 +82,7 @@ export function labProof(row: { evidenceId: string; code: string }) {
 export class Projection {
   readonly #key = randomBytes(32);
   readonly #names: ReadonlySet<string>;
-  readonly #fieldPaths = new Map<string, string>();
+  readonly #fieldPaths = new Map<string, { raw: string; evidenceId?: string }>();
 
   constructor(reviewed: readonly string[]) { this.#names = new Set([...names, ...reviewed]); }
 
@@ -90,21 +90,26 @@ export class Projection {
     return createHmac('sha256', this.#key).update(domain + '\0').update(value).digest('hex').slice(0, 32);
   }
 
-  field(raw: string) {
-    const fieldRef = this.ref('field', raw);
-    if (raw.length <= 1024 && this.#fieldPaths.size < 8192) this.#fieldPaths.set(fieldRef, raw);
-    const path = raw.length <= 160 && structuralPath.test(raw)
+  field(raw: string, reviewedEvidence?: string) {
+    const fieldRef = this.ref(reviewedEvidence ? 'field:' + reviewedEvidence : 'field', raw);
+    if (raw.length <= 1024 && this.#fieldPaths.size < 8192) {
+      this.#fieldPaths.set(fieldRef, { raw, ...(reviewedEvidence ? { evidenceId: reviewedEvidence } : {}) });
+    }
+    const path = reviewedEvidence ? raw : raw.length <= 160 && structuralPath.test(raw)
       ? raw.replace(/\.([\w$]+)/g, (_, name: string) => this.#names.has(name) ? '.' + name : '.<hidden>') : null;
     return { fieldRef, path };
   }
 
-  fieldPath(ref: string): string | undefined { return this.#fieldPaths.get(ref); }
+  fieldPath(ref: string, evidenceId?: string): string | undefined {
+    const field = this.#fieldPaths.get(ref);
+    return field && (!field.evidenceId || field.evidenceId === evidenceId) ? field.raw : undefined;
+  }
 
-  endpoint(raw: string) {
+  endpoint(raw: string, reviewedRoute?: string) {
     const split = raw.indexOf(' ');
     const url = split < 0 ? null : URL.parse(raw.slice(split + 1));
     return { endpointRef: this.ref('endpoint', raw), method: choice(methods, raw.slice(0, split)),
-      originRef: url ? this.ref('origin', url.origin) : null, route: url ? this.#route(url.pathname) : null };
+      originRef: url ? this.ref('origin', url.origin) : null, route: reviewedRoute ?? (url ? this.#route(url.pathname) : null) };
   }
 
   #route(pathname: string): string | null {
@@ -136,11 +141,11 @@ export class Projection {
     return { label, labelRef };
   }
 
-  evidence(row: EvidenceRow) {
+  evidence(row: EvidenceRow, reviewedRoute?: string) {
     return { evidenceId: safeId(row.id), type: choice(evidenceTypes, row.type), state: choice(states, row.state),
       status: row.status !== null && Number.isInteger(row.status) && row.status >= 100 && row.status <= 599 ? row.status : null,
       mime: choice(mimeTypes, row.mime), target: target(row.target), delivery: delivery(row.delivery),
-      endpoint: row.endpoint === null ? null : this.endpoint(row.endpoint),
+      endpoint: row.endpoint === null ? null : this.endpoint(row.endpoint, reviewedRoute),
       fieldsLimited: Boolean(row.fields_limited), bodyTruncated: Boolean(row.truncated),
       category: 'direct_observation', confidence: 'high' };
   }

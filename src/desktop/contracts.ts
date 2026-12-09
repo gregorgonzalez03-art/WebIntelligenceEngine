@@ -6,8 +6,9 @@ import { allowedOrigins } from '../capture/scope.js';
 import { briefShape, connectionLimits } from '../mcp/brief.js';
 import { identifier } from '../mcp/config.js';
 import { ruleIds, states } from '../mcp/projection.js';
-import { reviewSelection } from '../mcp/review.js';
+import { disclosureLimit, reviewSelection } from '../mcp/review.js';
 import { cleanScriptLiteral } from '../redaction/sanitize.js';
+import { objectiveLimit, objectiveTooLong } from './ui/objective.js';
 
 const text = z.string().trim().min(1).max(512);
 const session = { sessionId: identifier };
@@ -17,11 +18,20 @@ export const searchCategories = ['network', 'schema', 'javascript', 'security', 
 const request = {
   ...briefShape,
   preset: z.enum(['quick', 'balanced', 'deep', 'custom']).default('custom'),
-  objective: z.string().trim().min(1).max(1000).refine(value =>
-    !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll('\n', '')) && value.split('\n').every(line => cleanScriptLiteral(line) === line)),
+  objective: z.string().superRefine((value, ctx) => {
+    const message = objectiveTooLong(value)
+      ? 'El objetivo admite hasta ' + objectiveLimit + ' caracteres Unicode.'
+      : !value.trim() ? 'Escribe un objetivo de investigación.'
+      : !value.isWellFormed() || /\p{Cc}/u.test(value.replace(/[\r\n\t]/g, ''))
+        ? 'El objetivo contiene caracteres de control o Unicode inválido.'
+        : value.split(/\r\n|\r|\n/).some(line => cleanScriptLiteral(line) !== line)
+          ? 'El objetivo contiene texto que activa la protección de credenciales.'
+          : undefined;
+    if (message) ctx.addIssue({ code: 'custom', message });
+  }),
   queryUnits: z.number().int().min(16).max(connectionLimits.queryUnits).default(64),
   resultBytes: z.number().int().min(8192).max(connectionLimits.resultBytes).default(49152),
-  selections: z.array(reviewSelection).max(32).default([]),
+  selections: z.array(reviewSelection).max(disclosureLimit).default([]),
 };
 const batches = z.number().int().min(1).max(512).default(128);
 const empty = z.strictObject({});
@@ -93,6 +103,8 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: { code: str
 export function validate<M extends DesktopMethod>(method: M, input: unknown): Validated<M> {
   const result = desktopSchemas[method].safeParse(input);
   if (!result.success) {
+    const issue = result.error.issues.find(issue => issue.path[0] === 'objective' && issue.code === 'custom');
+    if (issue) throw new WieError('INVALID_OBJECTIVE', issue.message);
     const field = result.error.issues[0]?.path.join('.');
     throw new WieError('INVALID_ARGUMENTS', 'Revisa los parámetros de la operación' + (field ? ' (' + field + ')' : '') + '.');
   }

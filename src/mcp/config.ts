@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { WieError } from '../model.js';
 import { idPattern, reviewedName, structuralPath } from './projection.js';
 import { connectionLimits } from './brief.js';
-import { disclosure } from './review.js';
+import { disclosureLimit, storedDisclosure } from './review.js';
 
 export const identifier = z.string().regex(idPattern);
 const sensitiveName = /(?:^id$|password|passwd|credential|authorization|authentication|cookie|secret|privatekey|apikey|accesskey|token|email|phone|address|personal|passport|ssn|username|customer|account|cardnumber|birth)/i;
@@ -27,7 +27,7 @@ const reviewSchema = z.strictObject({
     path: z.string().max(160).regex(structuralPath).refine(reviewablePath),
     value: z.union([z.boolean(), z.number().min(-1e12).max(1e12)]),
   })).max(48).default([]),
-  disclosures: z.array(disclosure).max(32).optional(),
+  disclosures: z.array(storedDisclosure).max(disclosureLimit).optional(),
 });
 
 export type ApprovedScalar = z.infer<typeof reviewSchema>['scalars'][number];

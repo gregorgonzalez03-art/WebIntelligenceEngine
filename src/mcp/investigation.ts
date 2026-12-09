@@ -37,6 +37,7 @@ export class Investigation {
   readonly #projection: Projection;
   readonly #approved = new Map<string, ApprovedScalar[]>();
   readonly #disclosures: Disclosure[];
+  readonly #byEvidence = new Map<string, Disclosure[]>();
   #comparison?: { key: string; data: ReturnType<typeof compareSessions> };
   #cachedBrief?: { key: string; data: ReturnType<typeof packBrief> };
 
@@ -62,6 +63,11 @@ export class Investigation {
       }
       return scoped;
     });
+    for (const item of this.#disclosures) {
+      const items = this.#byEvidence.get(item.evidenceId) ?? [];
+      items.push(item);
+      this.#byEvidence.set(item.evidenceId, items);
+    }
   }
 
   snapshot<T>(read: () => T): T {
@@ -93,10 +99,14 @@ export class Investigation {
     return endpoint;
   }
 
-  #field(ref: string): string {
-    const raw = this.#projection.fieldPath(ref);
+  #field(ref: string, evidenceId?: string): string {
+    const raw = this.#projection.fieldPath(ref, evidenceId);
     if (raw === undefined) throw new WieError('FIELD_UNAVAILABLE', 'Use a fieldRef returned by this server.');
     return raw;
+  }
+
+  #reviewed(evidenceId: string, kind: Disclosure['kind'], path?: string) {
+    return this.#byEvidence.get(evidenceId)?.find(item => item.kind === kind && (path === undefined || item.path === path));
   }
 
   #validScalars(sessionId: string, evidenceId: string): ApprovedScalar[] {
@@ -138,7 +148,7 @@ export class Investigation {
     else this.#bound(sessionId);
     const rows = this.store.search({ sessionId, limit: limit + 1,
       ...(evidenceId ? { id: evidenceId } : {}), ...(endpointEvidenceId ? { endpoint: this.#endpoint(sessionId, endpointEvidenceId) } : {}),
-      ...(fieldRef ? { field: this.#field(fieldRef) } : {}), ...(type ? { type } : {}), ...(state ? { state } : {}),
+      ...(fieldRef ? { field: this.#field(fieldRef, evidenceId) } : {}), ...(type ? { type } : {}), ...(state ? { state } : {}),
       ...(status !== undefined ? { status } : {}), ...(before !== undefined ? { after: before } : {}),
     });
     return { summary: { sessionId, scope: 'indexed_structure_and_metadata' },
@@ -161,7 +171,7 @@ export class Investigation {
     if (evidenceId) this.#row(sessionId, evidenceId);
     const scope: FieldScope = { sessionId, ...(evidenceId ? { evidenceId } : {}),
       ...(endpointEvidenceId ? { endpoint: this.#endpoint(sessionId, endpointEvidenceId) } : {}),
-      ...(fieldRef ? { path: this.#field(fieldRef) } : {}) };
+      ...(fieldRef ? { path: this.#field(fieldRef, evidenceId) } : {}) };
     if (!evidenceId && scope.endpoint === undefined) this.#bound(sessionId);
     else if (!evidenceId && scope.endpoint !== undefined && this.#read.endpointRecords(sessionId, scope.endpoint, sessionCap + 1) > sessionCap) {
       throw new WieError('WORKLOAD_LIMIT', 'The selected endpoint exceeds this tool’s investigation budget.');
@@ -170,7 +180,8 @@ export class Investigation {
       throw new WieError('WORKLOAD_LIMIT', 'Narrow the schema query with an endpoint, evidence ID or field reference.');
     }
     const rows = this.#read.schema(scope, limit + 1, offset).map(row => ({
-      ...this.#projection.field(row.path), documents: row.documents, occurrences: row.occurrences,
+      ...this.#projection.field(row.path, evidenceId && this.#reviewed(evidenceId, 'name', row.path) ? evidenceId : undefined),
+      documents: row.documents, occurrences: row.occurrences,
       types: row.types.map(witness => ({ type: witness.type, evidenceId: safeId(witness.evidenceId) })),
       evidenceId: safeId(row.evidenceId), partial: row.partial, configurationHint: configPath(row.path),
       category: 'direct_observation', confidence: 'high',
@@ -204,19 +215,33 @@ export class Investigation {
       const kind = this.#projection.observationKind(row.kind);
       if (kind === null) throw new Error('Invalid stored observation kind');
       const heuristic = row.confidence === 'naming_heuristic' || kind === 'client_security';
+      const reviewed = this.#reviewed(row.evidenceId, 'javascript', kind + ':' + row.label);
+      const label = reviewed ? { label: row.label, labelRef: this.#projection.ref('label:' + row.evidenceId, reviewed.path) } :
+        this.#projection.label(kind, row.label);
       return { evidenceId: safeId(row.evidenceId), sourceIndex: row.sourceIndex, line: position(row.line), column: position(row.column),
-        kind, ...this.#projection.label(kind, row.label), category: heuristic ? 'heuristic' : 'direct_observation',
+        kind, ...label, category: heuristic ? 'heuristic' : 'direct_observation',
         confidence: heuristic ? 'medium' : 'high', codes: [...new Set(row.issues.map(issue))].slice(0, 12),
         links: row.links.map(link => ({ evidenceId: safeId(link.evidenceId), kind: link.kind,
           category: link.confidence === 'heuristic' ? 'heuristic_correlation' : 'direct_observation',
           confidence: link.confidence === 'heuristic' ? 'medium' : 'high',
-          ...(link.kind === 'json_path' || link.kind === 'json_name' ? this.#projection.field(link.match) : {}),
-          ...(link.kind === 'endpoint_path' ? this.#projection.endpoint(link.match) : {}),
+          ...(link.kind === 'json_path' || link.kind === 'json_name' ? this.#fieldLink(link.evidenceId, link.match) : {}),
+          ...(link.kind === 'endpoint_path' ? this.#endpointLink(link.evidenceId, link.match) : {}),
         })),
       };
     });
     return { summary, ...offsetPage(rows, limit, offset, result.more), detailsLimited: result.correlationSampleLimited ||
       result.observations.some(row => row.issues.length > 12) };
+  }
+
+  #fieldLink(evidenceId: string, path: string) {
+    const reviewed = this.#reviewed(evidenceId, 'name', path);
+    const field = this.#projection.field(path, reviewed ? evidenceId : undefined);
+    return reviewed ? { fieldRef: field.fieldRef } : field;
+  }
+
+  #endpointLink(evidenceId: string, endpoint: string) {
+    const projected = this.#projection.endpoint(endpoint);
+    return this.#reviewed(evidenceId, 'route') ? { endpointRef: projected.endpointRef } : projected;
   }
 
   security(input: { sessionId: string; evidenceId?: string | undefined; rule?: SecurityRuleId | undefined },
@@ -287,16 +312,52 @@ export class Investigation {
     const row = this.#row(sessionId, evidenceId);
     const parent = row.parent_id && this.store.search({ sessionId, id: row.parent_id, limit: 1 })[0];
     const scalars = this.#validScalars(sessionId, evidenceId);
-    const scoped = this.#disclosures.filter(item => item.sessionId === sessionId && item.evidenceId === evidenceId);
+    const scoped = this.#byEvidence.get(evidenceId) ?? [];
+    const reviewedRoute = this.#reviewed(evidenceId, 'route')?.path;
     const values = [...scalars.map(item => ({ ...this.#projection.field(item.path), value: item.value,
       category: 'direct_observation', confidence: 'high', review: 'locally_approved_scalar', evidenceId })),
-    ...scoped.map(item => ({ path: item.path, value: item.value, evidenceId, category: 'direct_observation', confidence: 'high',
+    ...scoped.filter(item => item.kind !== 'route').map(item => ({
+      ...(item.kind === 'name' ? this.#projection.field(item.path, evidenceId) : { path: item.path }),
+      types: item.types, occurrences: item.occurrences, value: item.value, evidenceId, category: 'direct_observation', confidence: 'high',
       review: 'locally_approved_' + item.kind }))].slice(offset, offset + limit + 1);
     const laboratory = values.length > limit ? [] :
-      this.#read.labResults(sessionId, limit + 1 - values.length, Math.max(0, offset - scalars.length - scoped.length), evidenceId).map(labProof);
-    return { summary: { sessionId, ...this.#projection.evidence(row), parentEvidenceId: parent ? safeId(parent.id) : null,
+      this.#read.labResults(sessionId, limit + 1 - values.length,
+        Math.max(0, offset - scalars.length - scoped.length + Number(reviewedRoute !== undefined)), evidenceId).map(labProof);
+    return { summary: { sessionId, ...this.#projection.evidence(row, reviewedRoute), parentEvidenceId: parent ? safeId(parent.id) : null,
       failureCode: row.failure === null ? null : issue(row.failure), storedBytes: row.body_bytes },
       ...offsetPage([...values, ...laboratory], limit, offset) };
+  }
+
+  #reviewedContext(sessionIds: string[]) {
+    const schemas = new Map<string, { session: number; evidenceIds: string[]; endpointRef: string | undefined;
+      method: string | null | undefined; route: string | undefined; fields: [string, Disclosure['types'], number | undefined][] }>();
+    const scripts: { session: number; evidenceId: string; observations: string[] }[] = [];
+    for (const [evidenceId, items] of this.#byEvidence) {
+      const sessionId = items[0]!.sessionId;
+      const session = sessionIds.indexOf(sessionId) + 1;
+      if (!session) continue;
+      const fields: [string, Disclosure['types'], number | undefined][] = items.filter(item => item.kind === 'name')
+        .sort((a, b) => a.path.localeCompare(b.path)).map(item => [item.path, item.types, item.occurrences]);
+      const route = items.find(item => item.kind === 'route')?.path;
+      if (fields.length || route) {
+        const row = this.#row(sessionId, evidenceId);
+        const endpoint = row.endpoint ? this.#projection.endpoint(row.endpoint) : null;
+        const key = JSON.stringify([session, endpoint?.endpointRef, route, fields]);
+        const previous = schemas.get(key);
+        if (previous) previous.evidenceIds.push(evidenceId);
+        else schemas.set(key, { session, evidenceIds: [evidenceId], endpointRef: endpoint?.endpointRef,
+          method: endpoint?.method, route, fields });
+      }
+      const observations = items.filter(item => item.kind === 'javascript').map(item => item.path).sort();
+      if (observations.length) scripts.push({ session, evidenceId, observations });
+    }
+    return {
+      // Retain a bounded prefix per group so a single large schema cannot crowd out all other context.
+      schemas: [...schemas.values()].map(group => ({ ...group, fields: group.fields.slice(0, 16),
+        fieldCount: group.fields.length })),
+      scripts: scripts.map(group => ({ ...group, observations: group.observations.slice(0, 8),
+        observationCount: group.observations.length })),
+    };
   }
 
   brief(input: BriefInput) {
@@ -312,6 +373,10 @@ export class Investigation {
         section.limited ||= limited;
       } else sections.push({ id, items, limited });
     };
+    const reviewed = this.#reviewedContext(input.sessionIds);
+    if (reviewed.schemas.length) add('reviewed_schema', reviewed.schemas, reviewed.schemas.some(group => group.fields.length < group.fieldCount));
+    if (reviewed.scripts.length) add('reviewed_javascript', reviewed.scripts,
+      reviewed.scripts.some(group => group.observations.length < group.observationCount));
     const sessionSummaries = input.sessionIds.map((id, index) => {
       const session = this.#session(id);
       const records = session.evidence_count;
@@ -338,6 +403,7 @@ export class Investigation {
         for (const row of result.observations) {
           const kind = this.#projection.observationKind(row.kind);
           if (!kind) continue;
+          if (this.#reviewed(row.evidenceId, 'javascript', kind + ':' + row.label)) continue;
           const label = this.#projection.label(kind, row.label).label;
           const source = row.evidenceId + '/' + row.sourceIndex;
           const group = scripts.get(source) ?? { session: index + 1, evidenceId: safeId(row.evidenceId),
@@ -378,9 +444,9 @@ export class Investigation {
         missing.add('comparison_workload_limit');
       }
     }
-    const approved = this.#disclosures.filter(item => input.sessionIds.includes(item.sessionId));
+    const approved = this.#disclosures.filter(item => item.kind === 'scalar' && input.sessionIds.includes(item.sessionId));
     if (approved.length) add('approved', approved.map(item => ({ ...item, sessionId: undefined, session: input.sessionIds.indexOf(item.sessionId) + 1 })));
-    const order = ['security', 'changes', 'javascript', 'approved', 'coverage'];
+    const order = ['reviewed_schema', 'reviewed_javascript', 'security', 'changes', 'javascript', 'approved', 'coverage'];
     sections.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     const data = packBrief(input, sessionSummaries, sections, [...missing]);
     this.#cachedBrief = { key, data };

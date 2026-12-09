@@ -1,3 +1,16 @@
+# Web Intelligence Engine · hito 7A
+
+Base verificada el 8 de diciembre de 2026. `HEAD` y `wie-phase6b-final` coincidían en `b0cb81e` con el árbol limpio. Este hito inicia la transición a WIE 0.2.0.
+
+- El objetivo conserva hasta 8.192 puntos de código Unicode entre el editor, IPC y la entrada estándar de Codex. El editor muestra el recuento y la revisión presenta el objetivo completo. El archivo de traspaso solo se genera al aprobar.
+- El panel de evidencia separa metadatos técnicos de escalares. Presenta rutas JSON con tipos y apariciones, etiquetas de API y referencias AST que califican en su contexto. Muestra el motivo de restricción o indisponibilidad y permite seleccionar por evidencia. MCP vuelve a validar los selectores exactos.
+- El cliente determinista recibió 14 etiquetas de catálogo con 2 consultas y 7.250 bytes, frente a 0 etiquetas, 6 consultas y 32.000 bytes en 6B. Las filas de campo repetidas bajaron de 10 a 0. El preajuste equilibrado mantiene 49.152 bytes y reserva 4.096 para evidencia o cobertura junto a 8 unidades. El procedimiento comparativo figura en TESTING.md.
+- En Windows con Node 24.15.0, el typecheck y la regresión completa pasaron 37 de 37 pruebas, incluidas las tres integraciones de Chromium. El smoke de Electron 45.6.0 capturó cuatro evidencias de loopback en la sesión de catálogo y verificó el recorrido de 8.192 caracteres hasta la construcción de stdin. Se usó un perfil temporal. El intento dentro del sandbox de comandos encontró una restricción ACL de Electron y el smoke pasó fuera de ese sandbox con el sandbox del renderer activo.
+- SQLite v4, los IDs existentes y los archivos de aprobación de escalares siguen siendo compatibles. No hay migración. La revisión estructural conserva un vocabulario deliberadamente conservador y exige contexto reconocible. Los identificadores minificados, los segmentos dinámicos y los análisis incompletos pueden quedar fuera. La correlación AST no prueba comportamiento del servidor.
+- El traspaso manual depende de los archivos locales de aprobación y del objetivo. La ejecución directa continúa bloqueada por el aislamiento del anfitrión. No se ejecutó un modelo, no se consultó DemoBlaze y no se generaron instaladores.
+
+---
+
 # Web Intelligence Engine · hito 6B final
 
 Fecha de verificación 2026-12-05. Base `wie-phase6b-local` en `1a6deba`.
